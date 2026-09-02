@@ -1,0 +1,16 @@
+{
+  "variants": {
+    "face=floor,facing=north": { "model": "createcircuitboard:block/circuit_board" },
+    "face=floor,facing=east": { "model": "createcircuitboard:block/circuit_board", "y": 90 },
+    "face=floor,facing=south": { "model": "createcircuitboard:block/circuit_board", "y": 180 },
+    "face=floor,facing=west": { "model": "createcircuitboard:block/circuit_board", "y": 270 },
+    "face=ceiling,facing=north": { "model": "createcircuitboard:block/circuit_board", "x": 180 },
+    "face=ceiling,facing=east": { "model": "createcircuitboard:block/circuit_board", "x": 180, "y": 90 },
+    "face=ceiling,facing=south": { "model": "createcircuitboard:block/circuit_board", "x": 180, "y": 180 },
+    "face=ceiling,facing=west": { "model": "createcircuitboard:block/circuit_board", "x": 180, "y": 270 },
+    "face=wall,facing=north": { "model": "createcircuitboard:block/circuit_board", "x": 90 },
+    "face=wall,facing=east": { "model": "createcircuitboard:block/circuit_board", "x": 90, "y": 90 },
+    "face=wall,facing=south": { "model": "createcircuitboard:block/circuit_board", "x": 90, "y": 180 },
+    "face=wall,facing=west": { "model": "createcircuitboard:block/circuit_board", "x": 90, "y": 270 }
+  }
+}

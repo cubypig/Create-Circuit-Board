@@ -1,0 +1,25 @@
+package com.ehren.createcircuitboard.registry;
+
+import com.ehren.createcircuitboard.CreateCircuitBoardMod;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.network.chat.Component;
+import net.minecraft.world.item.CreativeModeTab;
+import net.minecraft.world.item.ItemStack;
+import net.neoforged.neoforge.registries.DeferredHolder;
+import net.neoforged.neoforge.registries.DeferredRegister;
+
+public final class ModCreativeTabs {
+    public static final DeferredRegister<CreativeModeTab> CREATIVE_MODE_TABS =
+            DeferredRegister.create(BuiltInRegistries.CREATIVE_MODE_TAB, CreateCircuitBoardMod.MOD_ID);
+
+    public static final DeferredHolder<CreativeModeTab, CreativeModeTab> MAIN_TAB = CREATIVE_MODE_TABS.register("createcircuitboard", () ->
+            CreativeModeTab.builder()
+                    .title(Component.translatable("itemGroup.createcircuitboard"))
+                    .icon(() -> new ItemStack(ModBlocks.CIRCUIT_BOARD_ITEM.get()))
+                    .displayItems((parameters, output) -> {
+                        output.accept(ModBlocks.CIRCUIT_BOARD_ITEM.get());
+                    }).build());
+
+    private ModCreativeTabs() {
+    }
+}
