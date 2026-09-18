@@ -11,12 +11,7 @@ import com.ehren.createcircuitboard.circuit.network.SetNodeConfigValuePayload;
 import com.ehren.createcircuitboard.circuit.network.SetNodeKindPayload;
 import com.ehren.createcircuitboard.circuit.network.SetNodeLabelPayload;
 import com.ehren.createcircuitboard.circuit.network.SetWirePayload;
-import com.ehren.createcircuitboard.ponder.CircuitBoardPonderPlugin;
 import com.mojang.blaze3d.systems.RenderSystem;
-import net.createmod.catnip.gui.ScreenOpener;
-import net.createmod.ponder.enums.PonderKeybinds;
-import net.createmod.ponder.foundation.ui.PonderUI;
-import net.minecraft.ChatFormatting;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
@@ -93,11 +88,6 @@ public class CircuitBoardScreen extends Screen {
 
     private EditBox labelEditBox;
     private Integer labelEditingNodeId;
-
-    /** Dropdown option currently under the mouse, tracked across frames so {@link #tick()} can poll the Ponder key. */
-    private CircuitNodeKind lastHoveredDropdownKind;
-    /** "Hold W" progress (0-1) for opening the AND Gate's Ponder scene from the dropdown, mirrors Create's own timing. */
-    private float andGatePonderHold;
 
     public CircuitBoardScreen(BlockPos boardPos) {
         super(Component.translatable("gui.createcircuitboard.circuit_board.title"));
@@ -203,14 +193,10 @@ public class CircuitBoardScreen extends Screen {
         }
 
         // Draw the hovered option's explanation as a tooltip, after (on top of) the dropdown panel itself.
-        lastHoveredDropdownKind = hoveredKind;
         if (hoveredKind != null) {
             List<Component> tooltip = new ArrayList<>();
             tooltip.add(Component.translatable(
                     "gui.createcircuitboard.circuit_board.kind." + hoveredKind.name().toLowerCase(java.util.Locale.ROOT) + ".desc"));
-            if (hoveredKind == CircuitNodeKind.AND_GATE) {
-                tooltip.add(ponderHoldHintComponent());
-            }
             graphics.renderTooltip(font, tooltip, java.util.Optional.empty(), mouseX, mouseY);
         }
     }
@@ -292,49 +278,6 @@ public class CircuitBoardScreen extends Screen {
     @Override
     protected void renderBlurredBackground(float partialTick) {
         // Intentionally skip the vanilla blur post-process; it made the grid look blurry.
-    }
-
-    @Override
-    public void tick() {
-        super.tick();
-        updateAndGatePonderHold();
-    }
-
-    /**
-     * Mirrors Create's own hold-W-to-Ponder timing (see PonderTooltipHandler): once the AND Gate
-     * dropdown entry is hovered and the Ponder key is held for a moment, opens its tutorial scene.
-     * Only wired up for AND Gate for now, per the node this was requested for.
-     */
-    private void updateAndGatePonderHold() {
-        boolean holding = kindDropdownOpen && lastHoveredDropdownKind == CircuitNodeKind.AND_GATE
-                && PonderKeybinds.PONDER.isDown();
-        if (!holding) {
-            andGatePonderHold = Math.max(0f, andGatePonderHold - 0.05f);
-            return;
-        }
-        if (andGatePonderHold >= 1f) {
-            andGatePonderHold = 0f;
-            ScreenOpener.transitionTo(PonderUI.of(CircuitBoardPonderPlugin.AND_GATE_SCENE));
-            return;
-        }
-        andGatePonderHold = Math.min(1f, andGatePonderHold + Math.max(0.25f, andGatePonderHold) * 0.25f);
-    }
-
-    /** "Hold W to Ponder" hint line with a fill-in progress bar, shown while hovering the AND Gate entry. */
-    private Component ponderHoldHintComponent() {
-        Component holdToPonder = Component.translatable("gui.createcircuitboard.circuit_board.hold_to_ponder",
-                PonderKeybinds.PONDER.message()).withStyle(ChatFormatting.DARK_GRAY);
-        if (andGatePonderHold <= 0f) {
-            return holdToPonder;
-        }
-        int totalBars = Math.max(1, font.width(holdToPonder.getString()) / font.width("|"));
-        int filledBars = (int) (andGatePonderHold * totalBars);
-        StringBuilder bar = new StringBuilder();
-        bar.append(ChatFormatting.GRAY).append("|".repeat(filledBars));
-        if (filledBars < totalBars) {
-            bar.append(ChatFormatting.DARK_GRAY).append("|".repeat(totalBars - filledBars));
-        }
-        return Component.literal(bar.toString());
     }
 
     @Override
@@ -571,11 +514,55 @@ public class CircuitBoardScreen extends Screen {
     }
 
     private static int colorForKind(CircuitNodeKind kind) {
-        return CircuitNodeStyle.colorForKind(kind);
+        return switch (kind) {
+            case SEND -> 0xFF33AA33;
+            case RECEIVE -> 0xFF3355DD;
+            case AND_GATE -> 0xFFAA8800;
+            case OR_GATE -> 0xFFAA5500;
+            case NOT_GATE -> 0xFFAA2200;
+            case XOR_GATE -> 0xFFAA00AA;
+            case ADD_GATE -> 0xFF008888;
+            case SUB_GATE -> 0xFF880088;
+            case CONSTANT_GATE -> 0xFF888800;
+            case DELAY_GATE -> 0xFF555555;
+            case CLOCK_GATE -> 0xFF3388AA;
+            case TOGGLE_GATE -> 0xFFAA6600;
+            case THRESHOLD_GATE -> 0xFF669900;
+            case MIN_GATE -> 0xFF4444BB;
+            case MAX_GATE -> 0xFFBB4444;
+            case AVERAGE_GATE -> 0xFF7744BB;
+            case RAMP_GATE -> 0xFF00AA88;
+            case INVERT_GATE -> 0xFF993355;
+            case MEMORY_GATE -> 0xFF775533;
+            case SEQUENCER_GATE -> 0xFFCC8800;
+            case DRIVE_BY_SABLE -> 0xFF2C9DA8;
+        };
     }
 
     private static String labelForKind(CircuitNodeKind kind) {
-        return CircuitNodeStyle.labelForKind(kind);
+        return switch (kind) {
+            case SEND -> "S";
+            case RECEIVE -> "R";
+            case AND_GATE -> "AND";
+            case OR_GATE -> "OR";
+            case NOT_GATE -> "NOT";
+            case XOR_GATE -> "XOR";
+            case ADD_GATE -> "ADD";
+            case SUB_GATE -> "SUB";
+            case CONSTANT_GATE -> "CONST";
+            case DELAY_GATE -> "DELAY";
+            case CLOCK_GATE -> "CLOCK";
+            case TOGGLE_GATE -> "TOGGLE";
+            case THRESHOLD_GATE -> "THRESH";
+            case MIN_GATE -> "MIN";
+            case MAX_GATE -> "MAX";
+            case AVERAGE_GATE -> "AVG";
+            case RAMP_GATE -> "RAMP";
+            case INVERT_GATE -> "INV";
+            case MEMORY_GATE -> "MEM";
+            case SEQUENCER_GATE -> "SEQ";
+            case DRIVE_BY_SABLE -> "DBS";
+        };
     }
 
     private void drawNodes(GuiGraphics graphics, int mouseX, int mouseY) {
