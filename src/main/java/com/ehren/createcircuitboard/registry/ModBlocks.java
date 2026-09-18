@@ -20,7 +20,11 @@ public final class ModBlocks {
     public static final DeferredBlock<Block> CIRCUIT_BOARD = BLOCKS.register("circuit_board", () ->
             DriveBySableCompat.createCircuitBoardBlock(BlockBehaviour.Properties.of()
                     .strength(1.5F, 6.0F)
-                    .sound(SoundType.METAL)));
+                    .sound(SoundType.METAL)
+                    // A 2px plate must not cull the face of the block it is mounted on: a Circuit
+                    // Cover using Create's default copycat texture is a cutout, and the culled face
+                    // behind it would otherwise show up as a hole straight through the world.
+                    .noOcclusion()));
     public static final DeferredItem<BlockItem> CIRCUIT_BOARD_ITEM = ITEMS.registerSimpleBlockItem("circuit_board", CIRCUIT_BOARD);
 
     /**

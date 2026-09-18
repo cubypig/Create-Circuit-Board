@@ -28,12 +28,23 @@ import java.util.List;
  * Renders a circuit board that has a Circuit Cover installed as a plate of whatever material the
  * cover is imitating, in the same way Create's copycat blocks work.
  *
- * Extends Create's own {@link CopycatModel} so material handling, emissive lighting and render-type
- * selection stay consistent with real copycats. The material's cube quads are cropped down to the
- * board's own collision shape, so a covered board keeps its thin-plate silhouette on any of the six
- * faces it can be mounted on. When no cover is installed the untouched board model is drawn.
+ * Extends Create's own {@link CopycatModel} so material handling and render-type selection stay
+ * consistent with real copycats. The material's cube quads are cropped down to the board's own
+ * collision shape, so a covered board keeps its thin-plate silhouette on any of the six faces it
+ * can be mounted on. When no cover is installed the untouched board model is drawn.
+ *
+ * The board model is also drawn just inside the cover. Create's default copycat texture is a cutout
+ * with see-through gaps, so without this you would look straight through the block; drawing the
+ * board inside makes it read as genuinely sitting within the cover, and does the same for
+ * see-through materials like glass.
  */
 public class CircuitCoverModel extends CopycatModel {
+
+    /**
+     * How far the board is pulled inside the cover. Just enough to stop the two sets of coincident
+     * faces from z-fighting, far too small to notice.
+     */
+    private static final double BOARD_INSET = 0.001D;
 
     public CircuitCoverModel(BakedModel originalModel) {
         super(originalModel);
@@ -65,18 +76,42 @@ public class CircuitCoverModel extends CopycatModel {
         if (!isCovered(data)) {
             return originalModel.getQuads(state, side, rand, data, renderType);
         }
-        return super.getQuads(state, side, rand, data, renderType);
+
+        BlockState material = getMaterial(data);
+        List<BakedQuad> coverQuads = List.of();
+        if (renderType == null
+                || getModelOf(material).getRenderTypes(material, rand, ModelData.EMPTY).contains(renderType)) {
+            coverQuads = getCroppedQuads(state, side, rand, material, ModelData.EMPTY, renderType);
+        }
+
+        List<BakedQuad> boardQuads = List.of();
+        if (renderType == null || originalModel.getRenderTypes(state, rand, data).contains(renderType)) {
+            boardQuads = insetQuads(originalModel.getQuads(state, side, rand, data, renderType), state);
+        }
+
+        if (boardQuads.isEmpty()) {
+            return coverQuads;
+        }
+        if (coverQuads.isEmpty()) {
+            return boardQuads;
+        }
+        List<BakedQuad> combined = new ArrayList<>(boardQuads.size() + coverQuads.size());
+        combined.addAll(boardQuads);
+        combined.addAll(coverQuads);
+        return combined;
     }
 
     @Override
     public ChunkRenderTypeSet getRenderTypes(BlockState state, RandomSource rand, ModelData data) {
+        ChunkRenderTypeSet boardTypes = super.getRenderTypes(state, rand, data);
         if (!isCovered(data)) {
-            return super.getRenderTypes(state, rand, data);
+            return boardTypes;
         }
-        // Draw in the material's render layers instead of the board's, so covers made of glass,
-        // leaves and similar cutout blocks still show up.
+        // Both the board inside and the cover around it have to get a chance to draw, and the two
+        // can easily sit in different layers (a solid board inside a cutout or glass cover).
         BlockState material = getMaterial(data);
-        return getModelOf(material).getRenderTypes(material, rand, ModelData.EMPTY);
+        ChunkRenderTypeSet materialTypes = getModelOf(material).getRenderTypes(material, rand, ModelData.EMPTY);
+        return ChunkRenderTypeSet.union(boardTypes, materialTypes);
     }
 
     @Override
@@ -91,14 +126,24 @@ public class CircuitCoverModel extends CopycatModel {
     protected List<BakedQuad> getCroppedQuads(BlockState state, Direction side, RandomSource rand, BlockState material,
                                               ModelData wrappedData, RenderType renderType) {
         List<BakedQuad> templateQuads = getModelOf(material).getQuads(material, side, rand, wrappedData, renderType);
-        AABB crop = plateBoundsOf(state);
+        return cropQuads(templateQuads, plateBoundsOf(state));
+    }
 
-        List<BakedQuad> quads = new ArrayList<>(templateQuads.size());
-        for (BakedQuad quad : templateQuads) {
-            quads.add(BakedQuadHelper.cloneWithCustomGeometry(quad,
+    /** Shrinks the board very slightly so it sits inside the cover rather than exactly on it. */
+    private static List<BakedQuad> insetQuads(List<BakedQuad> quads, BlockState state) {
+        return cropQuads(quads, plateBoundsOf(state).deflate(BOARD_INSET));
+    }
+
+    private static List<BakedQuad> cropQuads(List<BakedQuad> quads, AABB crop) {
+        if (quads.isEmpty()) {
+            return quads;
+        }
+        List<BakedQuad> cropped = new ArrayList<>(quads.size());
+        for (BakedQuad quad : quads) {
+            cropped.add(BakedQuadHelper.cloneWithCustomGeometry(quad,
                     BakedModelHelper.cropAndMove(quad.getVertices(), quad.getSprite(), crop, Vec3.ZERO)));
         }
-        return quads;
+        return cropped;
     }
 
     /**
