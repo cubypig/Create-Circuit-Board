@@ -18,6 +18,7 @@ public final class ModCreativeTabs {
                     .icon(() -> new ItemStack(ModBlocks.CIRCUIT_BOARD_ITEM.get()))
                     .displayItems((parameters, output) -> {
                         output.accept(ModBlocks.CIRCUIT_BOARD_ITEM.get());
+                        output.accept(ModBlocks.CIRCUIT_COVER.get());
                     }).build());
 
     private ModCreativeTabs() {

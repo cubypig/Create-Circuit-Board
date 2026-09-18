@@ -1,17 +1,29 @@
 package com.ehren.createcircuitboard.circuit;
 
 import com.ehren.createcircuitboard.registry.ModBlockEntities;
+import com.ehren.createcircuitboard.registry.ModBlocks;
+import com.simibubi.create.AllTags.AllBlockTags;
+import com.simibubi.create.content.equipment.wrench.IWrenchable;
+import com.simibubi.create.content.equipment.wrench.WrenchItem;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
+import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
+import net.minecraft.world.ItemInteractionResult;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.context.BlockPlaceContext;
+import net.minecraft.world.item.context.UseOnContext;
 import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.EntityBlock;
+import net.minecraft.world.level.block.LevelEvent;
 import net.minecraft.world.level.block.RenderShape;
+import net.minecraft.world.level.block.StairBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntityTicker;
 import net.minecraft.world.level.block.entity.BlockEntityType;
@@ -25,9 +37,11 @@ import net.minecraft.world.level.storage.loot.LootParams;
 import net.minecraft.world.level.storage.loot.parameters.LootContextParams;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.shapes.CollisionContext;
+import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -40,7 +54,7 @@ import java.util.List;
  * Unlike buttons/levers it never requires a solid neighbor to stay attached (no falling
  * off / item loss if the block it's mounted against is removed).
  */
-public class CircuitBoardBlock extends Block implements EntityBlock {
+public class CircuitBoardBlock extends Block implements EntityBlock, IWrenchable {
     public static final DirectionProperty FACING = BlockStateProperties.HORIZONTAL_FACING;
     public static final EnumProperty<AttachFace> FACE = BlockStateProperties.ATTACH_FACE;
 
@@ -126,16 +140,136 @@ public class CircuitBoardBlock extends Block implements EntityBlock {
                     board.saveToItem(drop, params.getLevel().registryAccess());
                 }
             }
+            if (board.isCovered()) {
+                drops = new ArrayList<>(drops);
+                drops.addAll(coverDrops(board));
+            }
+        }
+        return drops;
+    }
+
+    /** The Circuit Cover itself plus whatever block was spent giving it its texture. */
+    private static List<ItemStack> coverDrops(CircuitBoardBlockEntity board) {
+        List<ItemStack> drops = new ArrayList<>(2);
+        drops.add(new ItemStack(ModBlocks.CIRCUIT_COVER.get()));
+        ItemStack material = board.getConsumedCoverMaterial();
+        if (!material.isEmpty()) {
+            drops.add(material.copy());
         }
         return drops;
     }
 
     @Override
     protected InteractionResult useWithoutItem(BlockState state, Level level, BlockPos pos, Player player, BlockHitResult hit) {
-        if (level.getBlockEntity(pos) instanceof CircuitBoardBlockEntity board && player instanceof net.minecraft.server.level.ServerPlayer serverPlayer) {
-            com.ehren.createcircuitboard.circuit.network.CircuitBoardNetworking.openScreen(serverPlayer, board);
-            return InteractionResult.SUCCESS;
+        if (level.getBlockEntity(pos) instanceof CircuitBoardBlockEntity board) {
+            if (board.isCovered()) {
+                // Hidden behind a cover: the circuit keeps running, but is no longer editable.
+                return InteractionResult.CONSUME;
+            }
+            if (player instanceof net.minecraft.server.level.ServerPlayer serverPlayer) {
+                com.ehren.createcircuitboard.circuit.network.CircuitBoardNetworking.openScreen(serverPlayer, board);
+                return InteractionResult.SUCCESS;
+            }
         }
         return InteractionResult.sidedSuccess(level.isClientSide);
+    }
+
+    @Override
+    protected ItemInteractionResult useItemOn(ItemStack stack, BlockState state, Level level, BlockPos pos,
+                                              Player player, InteractionHand hand, BlockHitResult hit) {
+        if (!(level.getBlockEntity(pos) instanceof CircuitBoardBlockEntity board)) {
+            return ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION;
+        }
+
+        // A covered board is opened up again with the wrench, which is handled by the wrench item
+        // itself (see onWrenched), so this click must be allowed to fall through to it.
+        if (board.isCovered() && stack.getItem() instanceof WrenchItem) {
+            return ItemInteractionResult.SKIP_DEFAULT_BLOCK_INTERACTION;
+        }
+
+        if (!board.isCovered()) {
+            if (!stack.is(ModBlocks.CIRCUIT_COVER.get())) {
+                return ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION;
+            }
+            if (!level.isClientSide) {
+                board.installCover();
+                level.playSound(null, pos, SoundEvents.ITEM_FRAME_ADD_ITEM, SoundSource.BLOCKS, 1.0F, 0.75F);
+            }
+            if (player != null && !player.isCreative()) {
+                stack.shrink(1);
+            }
+            return ItemInteractionResult.sidedSuccess(level.isClientSide);
+        }
+
+        // Covered: behaves like one of Create's copycats, taking on the look of the block used on it.
+        BlockState material = getAcceptedCoverMaterial(level, pos, stack);
+        if (material == null || board.getCoverMaterial().is(material.getBlock())) {
+            return ItemInteractionResult.CONSUME;
+        }
+        if (!level.isClientSide) {
+            ItemStack previous = board.getConsumedCoverMaterial();
+            if (!previous.isEmpty() && player != null && !player.isCreative()) {
+                player.getInventory().placeItemBackInInventory(previous.copy());
+            }
+            board.setCoverMaterial(material, stack);
+            level.playSound(null, pos, material.getSoundType().getPlaceSound(), SoundSource.BLOCKS, 1.0F, 0.75F);
+        }
+        if (player != null && !player.isCreative()) {
+            stack.shrink(1);
+        }
+        return ItemInteractionResult.sidedSuccess(level.isClientSide);
+    }
+
+    /**
+     * Mirrors the rules Create's copycats use for deciding which blocks may be imitated: full cubes
+     * only, no block entities or stairs, with its allow/deny tags honoured so covers accept exactly
+     * the same palette players are already used to.
+     */
+    @Nullable
+    private static BlockState getAcceptedCoverMaterial(Level level, BlockPos pos, ItemStack stack) {
+        if (!(stack.getItem() instanceof BlockItem blockItem)) {
+            return null;
+        }
+        Block block = blockItem.getBlock();
+        if (block instanceof CircuitBoardBlock) {
+            return null;
+        }
+
+        BlockState applied = block.defaultBlockState();
+        if (AllBlockTags.COPYCAT_ALLOW.matches(block)) {
+            return applied;
+        }
+        if (AllBlockTags.COPYCAT_DENY.matches(block) || block instanceof EntityBlock || block instanceof StairBlock) {
+            return null;
+        }
+
+        VoxelShape shape = applied.getShape(level, pos);
+        if (shape.isEmpty() || !shape.bounds().equals(Shapes.block().bounds())) {
+            return null;
+        }
+        if (applied.getCollisionShape(level, pos).isEmpty()) {
+            return null;
+        }
+        return applied;
+    }
+
+    @Override
+    public InteractionResult onWrenched(BlockState state, UseOnContext context) {
+        Level level = context.getLevel();
+        BlockPos pos = context.getClickedPos();
+        if (!(level.getBlockEntity(pos) instanceof CircuitBoardBlockEntity board) || !board.isCovered()) {
+            return InteractionResult.PASS;
+        }
+        if (!level.isClientSide) {
+            Player player = context.getPlayer();
+            if (player != null && !player.isCreative()) {
+                for (ItemStack drop : coverDrops(board)) {
+                    player.getInventory().placeItemBackInInventory(drop);
+                }
+            }
+            level.levelEvent(LevelEvent.PARTICLES_DESTROY_BLOCK, pos, Block.getId(board.getCoverMaterial()));
+            board.removeCover();
+        }
+        return InteractionResult.SUCCESS;
     }
 }

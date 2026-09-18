@@ -2,17 +2,26 @@ package com.ehren.createcircuitboard.circuit;
 
 import com.ehren.createcircuitboard.CreateCircuitBoardMod;
 import com.ehren.createcircuitboard.compat.DriveBySableCompat;
+import com.simibubi.create.AllBlocks;
 import com.simibubi.create.Create;
 import com.simibubi.create.api.schematic.nbt.PartialSafeNBT;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderLookup;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.NbtUtils;
 import net.minecraft.nbt.Tag;
+import net.minecraft.network.Connection;
+import net.minecraft.network.protocol.Packet;
+import net.minecraft.network.protocol.game.ClientGamePacketListener;
+import net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntityType;
 import net.minecraft.world.level.block.state.BlockState;
+import net.neoforged.neoforge.client.model.data.ModelData;
 
 import java.util.ArrayList;
 import java.util.Deque;
@@ -41,8 +50,60 @@ public final class CircuitBoardBlockEntity extends BlockEntity implements Partia
     private boolean propagatingSignals;
     private boolean propagationRequested;
 
+    /** Whether a Circuit Cover is installed, hiding the board and locking its GUI. */
+    private boolean covered;
+    /** Block state the installed cover imitates; the plain copycat texture until one is applied. */
+    private BlockState coverMaterial = AllBlocks.COPYCAT_BASE.getDefaultState();
+    /** The block item spent on the cover's material, handed back when the cover is removed. */
+    private ItemStack consumedCoverMaterial = ItemStack.EMPTY;
+
     public CircuitBoardBlockEntity(BlockEntityType<?> type, BlockPos pos, BlockState state) {
         super(type, pos, state);
+    }
+
+    public boolean isCovered() {
+        return covered;
+    }
+
+    public BlockState getCoverMaterial() {
+        return coverMaterial;
+    }
+
+    public boolean hasCustomCoverMaterial() {
+        return !AllBlocks.COPYCAT_BASE.has(coverMaterial);
+    }
+
+    public ItemStack getConsumedCoverMaterial() {
+        return consumedCoverMaterial;
+    }
+
+    public void installCover() {
+        covered = true;
+        coverMaterial = AllBlocks.COPYCAT_BASE.getDefaultState();
+        consumedCoverMaterial = ItemStack.EMPTY;
+        syncCover();
+    }
+
+    public void removeCover() {
+        covered = false;
+        coverMaterial = AllBlocks.COPYCAT_BASE.getDefaultState();
+        consumedCoverMaterial = ItemStack.EMPTY;
+        syncCover();
+    }
+
+    public void setCoverMaterial(BlockState material, ItemStack consumed) {
+        coverMaterial = material;
+        consumedCoverMaterial = consumed.copyWithCount(1);
+        syncCover();
+    }
+
+    /** Persists the cover and pushes it to clients, which need it to pick the right model. */
+    private void syncCover() {
+        setChanged();
+        if (level != null && !level.isClientSide) {
+            BlockState state = getBlockState();
+            level.sendBlockUpdated(worldPosition, state, state, Block.UPDATE_ALL);
+        }
     }
 
     private static boolean isStatefulGate(CircuitNodeKind kind) {
@@ -575,6 +636,14 @@ public final class CircuitBoardBlockEntity extends BlockEntity implements Partia
             wireList.add(wireTag);
         }
         tag.put("Wires", wireList);
+
+        if (covered) {
+            tag.putBoolean("Covered", true);
+            tag.put("CoverMaterial", NbtUtils.writeBlockState(coverMaterial));
+            if (!consumedCoverMaterial.isEmpty()) {
+                tag.put("CoverMaterialItem", consumedCoverMaterial.saveOptional(registries));
+            }
+        }
     }
 
     @Override
@@ -620,6 +689,52 @@ public final class CircuitBoardBlockEntity extends BlockEntity implements Partia
             CompoundTag wireTag = wireList.getCompound(i);
             wires.add(new CircuitWire(wireTag.getInt("From"), wireTag.getInt("To")));
         }
+
+        covered = tag.getBoolean("Covered");
+        coverMaterial = AllBlocks.COPYCAT_BASE.getDefaultState();
+        if (tag.contains("CoverMaterial")) {
+            BlockState stored = NbtUtils.readBlockState(BuiltInRegistries.BLOCK.asLookup(), tag.getCompound("CoverMaterial"));
+            if (stored != null && !stored.isAir()) {
+                coverMaterial = stored;
+            }
+        }
+        consumedCoverMaterial = tag.contains("CoverMaterialItem")
+                ? ItemStack.parseOptional(registries, tag.getCompound("CoverMaterialItem"))
+                : ItemStack.EMPTY;
+    }
+
+    @Override
+    public Packet<ClientGamePacketListener> getUpdatePacket() {
+        return ClientboundBlockEntityDataPacket.create(this);
+    }
+
+    @Override
+    public void onDataPacket(Connection net, ClientboundBlockEntityDataPacket packet, HolderLookup.Provider registries) {
+        super.onDataPacket(net, packet, registries);
+        if (level != null && level.isClientSide) {
+            // The cover may have changed, so the cached model data has to be rebuilt and the chunk redrawn.
+            requestModelDataUpdate();
+            BlockState state = getBlockState();
+            level.sendBlockUpdated(worldPosition, state, state, Block.UPDATE_KNOWN_SHAPE);
+        }
+    }
+
+    @Override
+    public ModelData getModelData() {
+        return ModelData.builder()
+                .with(CircuitCoverModelData.COVERED, covered)
+                .with(CircuitCoverModelData.MATERIAL, coverMaterial)
+                .build();
+    }
+
+    @Override
+    public void removeComponentsFromTag(CompoundTag tag) {
+        super.removeComponentsFromTag(tag);
+        // A cover is dropped as its own item when the board breaks, so it must not also be carried
+        // inside the board item - otherwise breaking a covered board would duplicate it.
+        tag.remove("Covered");
+        tag.remove("CoverMaterial");
+        tag.remove("CoverMaterialItem");
     }
 
     @Override
