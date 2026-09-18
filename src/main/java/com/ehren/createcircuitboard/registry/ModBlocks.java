@@ -3,12 +3,14 @@ package com.ehren.createcircuitboard.registry;
 import com.ehren.createcircuitboard.CreateCircuitBoardMod;
 import com.ehren.createcircuitboard.circuit.CircuitBoardBlock;
 import com.ehren.createcircuitboard.circuit.CircuitCoverItem;
+import com.ehren.createcircuitboard.circuit.CircuitExtensionItem;
 import com.ehren.createcircuitboard.compat.DriveBySableCompat;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.SoundType;
 import net.minecraft.world.level.block.state.BlockBehaviour;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.Item;
+import net.minecraft.world.item.Rarity;
 import net.neoforged.neoforge.registries.DeferredBlock;
 import net.neoforged.neoforge.registries.DeferredItem;
 import net.neoforged.neoforge.registries.DeferredRegister;
@@ -33,6 +35,14 @@ public final class ModBlocks {
      */
     public static final DeferredItem<Item> CIRCUIT_COVER = ITEMS.register("circuit_cover",
             () -> new CircuitCoverItem(new Item.Properties()));
+
+    /** Raises a board's node limit by a fixed amount each time it is applied. */
+    public static final DeferredItem<Item> CIRCUIT_EXTENSION = ITEMS.register("circuit_extension",
+            () -> new CircuitExtensionItem(new Item.Properties(), false));
+
+    /** Creative-only: removes a board's node limit entirely. Has no recipe. */
+    public static final DeferredItem<Item> CREATIVE_CIRCUIT_EXTENSION = ITEMS.register("creative_circuit_extension",
+            () -> new CircuitExtensionItem(new Item.Properties().rarity(Rarity.EPIC), true));
 
     private ModBlocks() {
     }

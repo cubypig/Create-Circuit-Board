@@ -1,6 +1,7 @@
 package com.ehren.createcircuitboard.circuit.client;
 
 import com.mojang.blaze3d.vertex.VertexConsumer;
+import com.ehren.createcircuitboard.circuit.CircuitBoardBlockEntity;
 import com.ehren.createcircuitboard.circuit.CircuitNodeKind;
 import com.ehren.createcircuitboard.circuit.network.AddNodePayload;
 import com.ehren.createcircuitboard.circuit.network.CircuitSyncPayload;
@@ -45,6 +46,10 @@ public class CircuitBoardScreen extends Screen {
     private static final float MAX_ZOOM = 2.5f;
     private static final int HOTBAR_SLOT_SIZE = 20;
     private static final int HOTBAR_Y_MARGIN = 8;
+    /** Shown in the node counter when the board has the creative upgrade. */
+    private static final String UNLIMITED_SYMBOL = "\u221E";
+    /** Right edge of the widgets in the top bar, used to keep the node counter clear of them. */
+    private static final int TOP_BAR_RIGHT_EDGE = 280;
 
     private final BlockPos boardPos;
     private final CircuitNodeKind[] availableKinds = java.util.Arrays.stream(CircuitNodeKind.values())
@@ -53,6 +58,8 @@ public class CircuitBoardScreen extends Screen {
     private List<CircuitSyncPayload.NodeData> nodes = new ArrayList<>();
     private List<CircuitSyncPayload.WireData> wires = new ArrayList<>();
     private final Map<Integer, CircuitSyncPayload.NodeData> nodesById = new HashMap<>();
+    /** Node capacity of the board, mirrored from the server. */
+    private int nodeCapacity = CircuitBoardBlockEntity.BASE_NODE_LIMIT;
 
     private double panX;
     private double panY;
@@ -101,10 +108,33 @@ public class CircuitBoardScreen extends Screen {
     public void applySync(CircuitSyncPayload payload) {
         this.nodes = payload.nodes();
         this.wires = payload.wires();
+        this.nodeCapacity = payload.nodeCapacity();
         nodesById.clear();
         for (CircuitSyncPayload.NodeData node : nodes) {
             nodesById.put(node.id(), node);
         }
+    }
+
+    private boolean hasUnlimitedNodes() {
+        return nodeCapacity == CircuitBoardBlockEntity.UNLIMITED_NODES;
+    }
+
+    private boolean isAtNodeLimit() {
+        return !hasUnlimitedNodes() && nodes.size() >= nodeCapacity;
+    }
+
+    /** "Nodes: 12 / 25" readout, turning red once the board is full. */
+    private void drawNodeCounter(GuiGraphics graphics) {
+        Component text = Component.translatable("gui.createcircuitboard.circuit_board.node_count",
+                nodes.size(),
+                hasUnlimitedNodes() ? UNLIMITED_SYMBOL : String.valueOf(nodeCapacity));
+        int color = isAtNodeLimit() ? 0xFF5555 : 0xFFFFFF;
+
+        int x = width - font.width(text) - 10;
+        // Drop to the row below if the top bar's buttons would otherwise be overlapped on a
+        // narrow window or at a large GUI scale.
+        int y = x < TOP_BAR_RIGHT_EDGE + 6 ? 36 : 14;
+        graphics.drawString(font, text, x, y, color);
     }
 
     @Override
@@ -288,6 +318,7 @@ public class CircuitBoardScreen extends Screen {
         drawWirePreview(graphics, mouseX, mouseY, partialTick);
         drawNodes(graphics, mouseX, mouseY);
         super.render(graphics, mouseX, mouseY, partialTick);
+        drawNodeCounter(graphics);
 
         // Skip the basic-controls hint entirely while the dropdown is open: it sits in the exact
         // same screen region as the dropdown panel, and relying on draw order to hide it behind
@@ -771,6 +802,11 @@ public class CircuitBoardScreen extends Screen {
 
         if (button == 0) {
             if (clicked == null) {
+                // The server enforces this too; checking here avoids a pointless round trip and
+                // lets the counter flash red as immediate feedback.
+                if (isAtNodeLimit()) {
+                    return true;
+                }
                 int gridX = gridXForScreen(mouseX);
                 int gridY = gridYForScreen(mouseY);
                 PacketDistributor.sendToServer(new AddNodePayload(boardPos, gridX, gridY, placeKind.ordinal()));

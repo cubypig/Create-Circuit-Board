@@ -3,7 +3,7 @@
   "category": "redstone",
   "ingredients": [
     {
-      "item": "create:copycat_base"
+      "item": "create:copycat_panel"
     },
     {
       "item": "create:andesite_alloy"

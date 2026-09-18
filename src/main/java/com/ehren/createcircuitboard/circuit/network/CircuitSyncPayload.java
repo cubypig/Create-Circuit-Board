@@ -17,7 +17,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 /** Server -> client: full sync of a circuit board's grid (nodes + wires), sent on open and after any change. */
-public record CircuitSyncPayload(BlockPos boardPos, List<NodeData> nodes, List<WireData> wires) implements CustomPacketPayload {
+public record CircuitSyncPayload(BlockPos boardPos, List<NodeData> nodes, List<WireData> wires,
+                                 int nodeCapacity) implements CustomPacketPayload {
     public static final Type<CircuitSyncPayload> TYPE =
             new Type<>(ResourceLocation.fromNamespaceAndPath(CreateCircuitBoardMod.MOD_ID, "circuit_sync"));
 
@@ -105,6 +106,7 @@ public record CircuitSyncPayload(BlockPos boardPos, List<NodeData> nodes, List<W
             BlockPos.STREAM_CODEC, CircuitSyncPayload::boardPos,
             NodeData.CODEC.apply(ByteBufCodecs.list()), CircuitSyncPayload::nodes,
             WireData.CODEC.apply(ByteBufCodecs.list()), CircuitSyncPayload::wires,
+            ByteBufCodecs.VAR_INT, CircuitSyncPayload::nodeCapacity,
             CircuitSyncPayload::new);
 
     @Override
@@ -121,6 +123,6 @@ public record CircuitSyncPayload(BlockPos boardPos, List<NodeData> nodes, List<W
         for (CircuitWire wire : board.getWires()) {
             wires.add(WireData.of(wire));
         }
-        return new CircuitSyncPayload(board.getBlockPos(), nodes, wires);
+        return new CircuitSyncPayload(board.getBlockPos(), nodes, wires, board.getNodeCapacity());
     }
 }

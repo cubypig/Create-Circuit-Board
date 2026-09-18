@@ -38,6 +38,13 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class CircuitBoardBlockEntity extends BlockEntity implements PartialSafeNBT {
     private static final int MAX_REENTRANT_PROPAGATION_PASSES = 16;
 
+    /** Nodes a fresh board can hold before it needs a Circuit Extension Upgrade. */
+    public static final int BASE_NODE_LIMIT = 25;
+    /** How many extra nodes each Circuit Extension Upgrade grants. */
+    public static final int NODES_PER_EXTENSION = 25;
+    /** Capacity value meaning "no limit", granted by the creative upgrade. */
+    public static final int UNLIMITED_NODES = -1;
+
     private final AtomicInteger nextNodeId = new AtomicInteger(0);
     private final Map<Integer, CircuitNode> nodes = new HashMap<>();
     private final Map<Integer, CircuitLinkNode> linkNodes = new HashMap<>();
@@ -56,6 +63,9 @@ public final class CircuitBoardBlockEntity extends BlockEntity implements Partia
     private BlockState coverMaterial = AllBlocks.COPYCAT_BASE.getDefaultState();
     /** The block item spent on the cover's material, handed back when the cover is removed. */
     private ItemStack consumedCoverMaterial = ItemStack.EMPTY;
+
+    /** How many nodes this board may hold, or {@link #UNLIMITED_NODES}. Raised by upgrade items. */
+    private int nodeCapacity = BASE_NODE_LIMIT;
 
     public CircuitBoardBlockEntity(BlockEntityType<?> type, BlockPos pos, BlockState state) {
         super(type, pos, state);
@@ -131,8 +141,44 @@ public final class CircuitBoardBlockEntity extends BlockEntity implements Partia
         return wires;
     }
 
-    /** Places a new node at the given grid position; returns its assigned id. */
+    /** How many nodes this board may hold, or {@link #UNLIMITED_NODES} if it has the creative upgrade. */
+    public int getNodeCapacity() {
+        return nodeCapacity;
+    }
+
+    public boolean hasUnlimitedNodes() {
+        return nodeCapacity == UNLIMITED_NODES;
+    }
+
+    public boolean isAtNodeLimit() {
+        return !hasUnlimitedNodes() && nodes.size() >= nodeCapacity;
+    }
+
+    /** Applies a Circuit Extension Upgrade. Returns false if the board is already unlimited. */
+    public boolean extendNodeCapacity() {
+        if (hasUnlimitedNodes()) {
+            return false;
+        }
+        nodeCapacity += NODES_PER_EXTENSION;
+        setChanged();
+        return true;
+    }
+
+    /** Applies the creative upgrade. Returns false if the board is already unlimited. */
+    public boolean unlockUnlimitedNodes() {
+        if (hasUnlimitedNodes()) {
+            return false;
+        }
+        nodeCapacity = UNLIMITED_NODES;
+        setChanged();
+        return true;
+    }
+
+    /** Places a new node at the given grid position; returns its assigned id, or -1 if the board is full. */
     public int addNode(int gridX, int gridY, CircuitNodeKind kind) {
+        if (isAtNodeLimit()) {
+            return -1;
+        }
         int id = nextNodeId.getAndIncrement();
         CircuitNode node = new CircuitNode(id, gridX, gridY, kind);
         nodes.put(id, node);
@@ -643,6 +689,7 @@ public final class CircuitBoardBlockEntity extends BlockEntity implements Partia
             wireList.add(wireTag);
         }
         tag.put("Wires", wireList);
+        tag.putInt("NodeCapacity", nodeCapacity);
 
         if (covered) {
             tag.putBoolean("Covered", true);
@@ -708,6 +755,22 @@ public final class CircuitBoardBlockEntity extends BlockEntity implements Partia
         consumedCoverMaterial = tag.contains("CoverMaterialItem")
                 ? ItemStack.parseOptional(registries, tag.getCompound("CoverMaterialItem"))
                 : ItemStack.EMPTY;
+
+        nodeCapacity = tag.contains("NodeCapacity") ? tag.getInt("NodeCapacity") : BASE_NODE_LIMIT;
+        grandfatherNodeCapacity();
+    }
+
+    /**
+     * Boards built before node limits existed (or edited externally) can hold more nodes than the
+     * limit allows. Rather than silently deleting their work, their capacity is raised to fit what
+     * is already there, rounded up to a whole number of upgrades.
+     */
+    private void grandfatherNodeCapacity() {
+        if (hasUnlimitedNodes() || nodes.size() <= nodeCapacity) {
+            return;
+        }
+        int upgradesNeeded = (nodes.size() - BASE_NODE_LIMIT + NODES_PER_EXTENSION - 1) / NODES_PER_EXTENSION;
+        nodeCapacity = BASE_NODE_LIMIT + Math.max(0, upgradesNeeded) * NODES_PER_EXTENSION;
     }
 
     @Override

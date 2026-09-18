@@ -7,6 +7,7 @@ import com.simibubi.create.content.equipment.wrench.IWrenchable;
 import com.simibubi.create.content.equipment.wrench.WrenchItem;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.network.chat.Component;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.InteractionHand;
@@ -188,6 +189,9 @@ public class CircuitBoardBlock extends Block implements EntityBlock, IWrenchable
         }
 
         if (!board.isCovered()) {
+            if (stack.getItem() instanceof CircuitExtensionItem extension) {
+                return applyExtension(board, extension, stack, level, pos, player);
+            }
             if (!stack.is(ModBlocks.CIRCUIT_COVER.get())) {
                 return ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION;
             }
@@ -218,6 +222,36 @@ public class CircuitBoardBlock extends Block implements EntityBlock, IWrenchable
             stack.shrink(1);
         }
         return ItemInteractionResult.sidedSuccess(level.isClientSide);
+    }
+
+    /**
+     * Raises the board's node limit. Does nothing (and consumes nothing) if the board is already
+     * unlimited, so a creative upgrade can't be wasted by a later regular one.
+     */
+    private static ItemInteractionResult applyExtension(CircuitBoardBlockEntity board, CircuitExtensionItem extension,
+                                                        ItemStack stack, Level level, BlockPos pos, Player player) {
+        if (level.isClientSide) {
+            return ItemInteractionResult.sidedSuccess(true);
+        }
+
+        boolean applied = extension.isCreative() ? board.unlockUnlimitedNodes() : board.extendNodeCapacity();
+        if (!applied) {
+            if (player != null) {
+                player.displayClientMessage(
+                        Component.translatable("gui.createcircuitboard.circuit_board.already_unlimited"), true);
+            }
+            return ItemInteractionResult.CONSUME;
+        }
+
+        if (player != null) {
+            player.displayClientMessage(Component.translatable("gui.createcircuitboard.circuit_board.limit_raised",
+                    board.hasUnlimitedNodes() ? "\u221E" : String.valueOf(board.getNodeCapacity())), true);
+            if (!player.isCreative()) {
+                stack.shrink(1);
+            }
+        }
+        level.playSound(null, pos, SoundEvents.PLAYER_LEVELUP, SoundSource.BLOCKS, 0.6F, 1.5F);
+        return ItemInteractionResult.SUCCESS;
     }
 
     /**

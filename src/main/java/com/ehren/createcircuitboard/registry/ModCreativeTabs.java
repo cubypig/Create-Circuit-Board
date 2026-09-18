@@ -19,6 +19,8 @@ public final class ModCreativeTabs {
                     .displayItems((parameters, output) -> {
                         output.accept(ModBlocks.CIRCUIT_BOARD_ITEM.get());
                         output.accept(ModBlocks.CIRCUIT_COVER.get());
+                        output.accept(ModBlocks.CIRCUIT_EXTENSION.get());
+                        output.accept(ModBlocks.CREATIVE_CIRCUIT_EXTENSION.get());
                     }).build());
 
     private ModCreativeTabs() {
