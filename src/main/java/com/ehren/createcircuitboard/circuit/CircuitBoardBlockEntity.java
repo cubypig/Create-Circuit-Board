@@ -97,6 +97,13 @@ public final class CircuitBoardBlockEntity extends BlockEntity implements Partia
         syncCover();
     }
 
+    /** Strips the applied texture but leaves the cover itself installed. */
+    public void clearCoverMaterial() {
+        coverMaterial = AllBlocks.COPYCAT_BASE.getDefaultState();
+        consumedCoverMaterial = ItemStack.EMPTY;
+        syncCover();
+    }
+
     /** Persists the cover and pushes it to clients, which need it to pick the right model. */
     private void syncCover() {
         setChanged();

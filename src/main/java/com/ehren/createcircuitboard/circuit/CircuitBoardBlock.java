@@ -253,6 +253,11 @@ public class CircuitBoardBlock extends Block implements EntityBlock, IWrenchable
         return applied;
     }
 
+    /**
+     * Wrenching works in two stages, mirroring how Create's copycats give their material back:
+     * the first wrench strips an applied texture, and only a bare cover is taken off the board.
+     * That way you can re-texture a cover without having to re-install it.
+     */
     @Override
     public InteractionResult onWrenched(BlockState state, UseOnContext context) {
         Level level = context.getLevel();
@@ -260,16 +265,29 @@ public class CircuitBoardBlock extends Block implements EntityBlock, IWrenchable
         if (!(level.getBlockEntity(pos) instanceof CircuitBoardBlockEntity board) || !board.isCovered()) {
             return InteractionResult.PASS;
         }
-        if (!level.isClientSide) {
-            Player player = context.getPlayer();
-            if (player != null && !player.isCreative()) {
-                for (ItemStack drop : coverDrops(board)) {
-                    player.getInventory().placeItemBackInInventory(drop);
-                }
+        if (level.isClientSide) {
+            return InteractionResult.SUCCESS;
+        }
+
+        Player player = context.getPlayer();
+        boolean returnItems = player != null && !player.isCreative();
+
+        if (board.hasCustomCoverMaterial()) {
+            ItemStack material = board.getConsumedCoverMaterial();
+            if (returnItems && !material.isEmpty()) {
+                player.getInventory().placeItemBackInInventory(material.copy());
             }
             level.levelEvent(LevelEvent.PARTICLES_DESTROY_BLOCK, pos, Block.getId(board.getCoverMaterial()));
+            board.clearCoverMaterial();
+        } else {
+            if (returnItems) {
+                player.getInventory().placeItemBackInInventory(new ItemStack(ModBlocks.CIRCUIT_COVER.get()));
+            }
+            level.levelEvent(LevelEvent.PARTICLES_DESTROY_BLOCK, pos, Block.getId(state));
             board.removeCover();
         }
+
+        IWrenchable.playRemoveSound(level, pos);
         return InteractionResult.SUCCESS;
     }
 }

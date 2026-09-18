@@ -3,7 +3,7 @@
   "item.createcircuitboard.circuit_cover": "Circuit Cover",
   "item.createcircuitboard.circuit_cover.tooltip": "Use on a Circuit Board to hide it",
   "item.createcircuitboard.circuit_cover.tooltip_material": "Use any block on a covered board to copy its texture",
-  "item.createcircuitboard.circuit_cover.tooltip_wrench": "Remove it again with a Wrench",
+  "item.createcircuitboard.circuit_cover.tooltip_wrench": "Wrench removes the texture, then the cover",
   "gui.createcircuitboard.circuit_board.title": "Circuit Board",
   "gui.createcircuitboard.circuit_board.place_kind": "Placing: %s",
   "gui.createcircuitboard.circuit_board.kind.send": "Send",
