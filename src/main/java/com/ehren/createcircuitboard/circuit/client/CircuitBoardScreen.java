@@ -1,19 +1,27 @@
 package com.ehren.createcircuitboard.circuit.client;
 
+import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.ehren.createcircuitboard.circuit.CircuitNodeKind;
 import com.ehren.createcircuitboard.circuit.network.AddNodePayload;
 import com.ehren.createcircuitboard.circuit.network.CircuitSyncPayload;
+import com.ehren.createcircuitboard.circuit.network.MoveNodePayload;
 import com.ehren.createcircuitboard.circuit.network.RemoveNodePayload;
 import com.ehren.createcircuitboard.circuit.network.SetNodeFrequencyPayload;
 import com.ehren.createcircuitboard.circuit.network.SetNodeConfigValuePayload;
 import com.ehren.createcircuitboard.circuit.network.SetNodeKindPayload;
 import com.ehren.createcircuitboard.circuit.network.SetNodeLabelPayload;
 import com.ehren.createcircuitboard.circuit.network.SetWirePayload;
+import com.ehren.createcircuitboard.ponder.CircuitBoardPonderPlugin;
 import com.mojang.blaze3d.systems.RenderSystem;
+import net.createmod.catnip.gui.ScreenOpener;
+import net.createmod.ponder.enums.PonderKeybinds;
+import net.createmod.ponder.foundation.ui.PonderUI;
+import net.minecraft.ChatFormatting;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.renderer.RenderType;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.entity.player.Inventory;
@@ -22,7 +30,9 @@ import net.neoforged.neoforge.network.PacketDistributor;
 import org.lwjgl.glfw.GLFW;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Scrollable/zoomable grid screen for placing and wiring circuit board nodes (redstone links + logic gates).
@@ -42,8 +52,12 @@ public class CircuitBoardScreen extends Screen {
     private static final int HOTBAR_Y_MARGIN = 8;
 
     private final BlockPos boardPos;
+    private final CircuitNodeKind[] availableKinds = java.util.Arrays.stream(CircuitNodeKind.values())
+            .filter(CircuitNodeKind::isAvailable)
+            .toArray(CircuitNodeKind[]::new);
     private List<CircuitSyncPayload.NodeData> nodes = new ArrayList<>();
     private List<CircuitSyncPayload.WireData> wires = new ArrayList<>();
+    private final Map<Integer, CircuitSyncPayload.NodeData> nodesById = new HashMap<>();
 
     private double panX;
     private double panY;
@@ -54,6 +68,10 @@ public class CircuitBoardScreen extends Screen {
     private double dragStartMouseY;
     private double dragStartPanX;
     private double dragStartPanY;
+    private Integer pendingNodeDragId;
+    private boolean movingNode;
+    private int movingNodeGridX;
+    private int movingNodeGridY;
 
     /** First node clicked while wiring (right-click and drag to another node to connect). */
     private Integer wireStartNodeId;
@@ -76,6 +94,11 @@ public class CircuitBoardScreen extends Screen {
     private EditBox labelEditBox;
     private Integer labelEditingNodeId;
 
+    /** Dropdown option currently under the mouse, tracked across frames so {@link #tick()} can poll the Ponder key. */
+    private CircuitNodeKind lastHoveredDropdownKind;
+    /** "Hold W" progress (0-1) for opening the AND Gate's Ponder scene from the dropdown, mirrors Create's own timing. */
+    private float andGatePonderHold;
+
     public CircuitBoardScreen(BlockPos boardPos) {
         super(Component.translatable("gui.createcircuitboard.circuit_board.title"));
         this.boardPos = boardPos;
@@ -88,6 +111,10 @@ public class CircuitBoardScreen extends Screen {
     public void applySync(CircuitSyncPayload payload) {
         this.nodes = payload.nodes();
         this.wires = payload.wires();
+        nodesById.clear();
+        for (CircuitSyncPayload.NodeData node : nodes) {
+            nodesById.put(node.id(), node);
+        }
     }
 
     @Override
@@ -121,13 +148,17 @@ public class CircuitBoardScreen extends Screen {
                 Component.translatable("gui.createcircuitboard.circuit_board.kind." + placeKind.name().toLowerCase(java.util.Locale.ROOT)));
     }
 
-    private static CircuitNodeKind nextKind(CircuitNodeKind kind) {
-        CircuitNodeKind[] values = CircuitNodeKind.values();
-        return values[(kind.ordinal() + 1) % values.length];
+    private CircuitNodeKind nextKind(CircuitNodeKind kind) {
+        for (int i = 0; i < availableKinds.length; i++) {
+            if (availableKinds[i] == kind) {
+                return availableKinds[(i + 1) % availableKinds.length];
+            }
+        }
+        return availableKinds[0];
     }
 
     private void drawKindDropdown(GuiGraphics graphics, int mouseX, int mouseY) {
-        CircuitNodeKind[] values = CircuitNodeKind.values();
+        CircuitNodeKind[] values = availableKinds;
         int visibleCount = Math.min(values.length, KIND_DROPDOWN_MAX_VISIBLE);
         int optionY = KIND_BUTTON_Y + KIND_BUTTON_HEIGHT;
         int panelHeight = visibleCount * KIND_OPTION_HEIGHT;
@@ -172,15 +203,20 @@ public class CircuitBoardScreen extends Screen {
         }
 
         // Draw the hovered option's explanation as a tooltip, after (on top of) the dropdown panel itself.
+        lastHoveredDropdownKind = hoveredKind;
         if (hoveredKind != null) {
-            Component description = Component.translatable(
-                    "gui.createcircuitboard.circuit_board.kind." + hoveredKind.name().toLowerCase(java.util.Locale.ROOT) + ".desc");
-            graphics.renderTooltip(font, java.util.List.of(description), java.util.Optional.empty(), mouseX, mouseY);
+            List<Component> tooltip = new ArrayList<>();
+            tooltip.add(Component.translatable(
+                    "gui.createcircuitboard.circuit_board.kind." + hoveredKind.name().toLowerCase(java.util.Locale.ROOT) + ".desc"));
+            if (hoveredKind == CircuitNodeKind.AND_GATE) {
+                tooltip.add(ponderHoldHintComponent());
+            }
+            graphics.renderTooltip(font, tooltip, java.util.Optional.empty(), mouseX, mouseY);
         }
     }
 
     private int clampedKindScroll() {
-        int maxScroll = Math.max(0, CircuitNodeKind.values().length - KIND_DROPDOWN_MAX_VISIBLE);
+        int maxScroll = Math.max(0, availableKinds.length - KIND_DROPDOWN_MAX_VISIBLE);
         return Math.max(0, Math.min(maxScroll, kindDropdownScroll));
     }
 
@@ -189,7 +225,7 @@ public class CircuitBoardScreen extends Screen {
         if (!kindDropdownOpen) {
             return false;
         }
-        int visibleCount = Math.min(CircuitNodeKind.values().length, KIND_DROPDOWN_MAX_VISIBLE);
+        int visibleCount = Math.min(availableKinds.length, KIND_DROPDOWN_MAX_VISIBLE);
         int optionY = KIND_BUTTON_Y + KIND_BUTTON_HEIGHT;
         int panelHeight = visibleCount * KIND_OPTION_HEIGHT;
         return mouseX >= KIND_BUTTON_X && mouseX < KIND_BUTTON_X + KIND_BUTTON_WIDTH
@@ -198,7 +234,7 @@ public class CircuitBoardScreen extends Screen {
 
     /** Returns the kind option under the mouse while the dropdown is open, or null. */
     private CircuitNodeKind kindOptionAt(double mouseX, double mouseY) {
-        CircuitNodeKind[] values = CircuitNodeKind.values();
+        CircuitNodeKind[] values = availableKinds;
         int visibleCount = Math.min(values.length, KIND_DROPDOWN_MAX_VISIBLE);
         int optionY = KIND_BUTTON_Y + KIND_BUTTON_HEIGHT;
         if (mouseX < KIND_BUTTON_X || mouseX >= KIND_BUTTON_X + KIND_BUTTON_WIDTH) {
@@ -235,6 +271,16 @@ public class CircuitBoardScreen extends Screen {
         return gridOriginY() + Math.round(gridY * cellSize());
     }
 
+    private int screenXForNode(CircuitSyncPayload.NodeData node) {
+        return screenXForGrid(movingNode && pendingNodeDragId != null && node.id() == pendingNodeDragId
+                ? movingNodeGridX : node.gridX());
+    }
+
+    private int screenYForNode(CircuitSyncPayload.NodeData node) {
+        return screenYForGrid(movingNode && pendingNodeDragId != null && node.id() == pendingNodeDragId
+                ? movingNodeGridY : node.gridY());
+    }
+
     private int gridXForScreen(double screenX) {
         return Math.round((float) ((screenX - gridOriginX()) / cellSize()));
     }
@@ -249,10 +295,53 @@ public class CircuitBoardScreen extends Screen {
     }
 
     @Override
+    public void tick() {
+        super.tick();
+        updateAndGatePonderHold();
+    }
+
+    /**
+     * Mirrors Create's own hold-W-to-Ponder timing (see PonderTooltipHandler): once the AND Gate
+     * dropdown entry is hovered and the Ponder key is held for a moment, opens its tutorial scene.
+     * Only wired up for AND Gate for now, per the node this was requested for.
+     */
+    private void updateAndGatePonderHold() {
+        boolean holding = kindDropdownOpen && lastHoveredDropdownKind == CircuitNodeKind.AND_GATE
+                && PonderKeybinds.PONDER.isDown();
+        if (!holding) {
+            andGatePonderHold = Math.max(0f, andGatePonderHold - 0.05f);
+            return;
+        }
+        if (andGatePonderHold >= 1f) {
+            andGatePonderHold = 0f;
+            ScreenOpener.transitionTo(PonderUI.of(CircuitBoardPonderPlugin.AND_GATE_SCENE));
+            return;
+        }
+        andGatePonderHold = Math.min(1f, andGatePonderHold + Math.max(0.25f, andGatePonderHold) * 0.25f);
+    }
+
+    /** "Hold W to Ponder" hint line with a fill-in progress bar, shown while hovering the AND Gate entry. */
+    private Component ponderHoldHintComponent() {
+        Component holdToPonder = Component.translatable("gui.createcircuitboard.circuit_board.hold_to_ponder",
+                PonderKeybinds.PONDER.message()).withStyle(ChatFormatting.DARK_GRAY);
+        if (andGatePonderHold <= 0f) {
+            return holdToPonder;
+        }
+        int totalBars = Math.max(1, font.width(holdToPonder.getString()) / font.width("|"));
+        int filledBars = (int) (andGatePonderHold * totalBars);
+        StringBuilder bar = new StringBuilder();
+        bar.append(ChatFormatting.GRAY).append("|".repeat(filledBars));
+        if (filledBars < totalBars) {
+            bar.append(ChatFormatting.DARK_GRAY).append("|".repeat(totalBars - filledBars));
+        }
+        return Component.literal(bar.toString());
+    }
+
+    @Override
     public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
         graphics.fill(0, 0, width, height, 0xEE151515);
         drawGridLines(graphics);
-        drawWires(graphics, partialTick);
+        drawWires(graphics, mouseX, mouseY, partialTick);
         drawWirePreview(graphics, mouseX, mouseY, partialTick);
         drawNodes(graphics, mouseX, mouseY);
         super.render(graphics, mouseX, mouseY, partialTick);
@@ -282,9 +371,9 @@ public class CircuitBoardScreen extends Screen {
             FreqHit hit = freqHitAt(mouseX, mouseY);
             if (hit != null) {
                 int radius = Math.max(3, Math.round(NODE_RADIUS * zoom));
-                int x = screenXForGrid(hit.node().gridX());
+                int x = screenXForNode(hit.node());
                 int slotX = (hit.firstSlot() ? x - radius - 8 : x + radius - 8);
-                int slotY = screenYForGrid(hit.node().gridY()) - 8;
+                int slotY = screenYForNode(hit.node()) - 8;
                 graphics.renderOutline(slotX - 1, slotY - 1, 18, 18, 0xFFFFFF00);
             }
             ItemStack dragged = minecraft.player.getInventory().getItem(draggingHotbarSlot);
@@ -311,17 +400,23 @@ public class CircuitBoardScreen extends Screen {
     }
 
     private void drawGridLines(GuiGraphics graphics) {
-        int cell = Math.round(cellSize());
-        if (cell < 4) {
+        double cell = cellSize();
+        if (cell < 4.0) {
             return;
         }
-        int originX = gridOriginX() % cell;
-        int originY = gridOriginY() % cell;
+        int originX = gridOriginX();
+        int originY = gridOriginY();
         int color = 0x30FFFFFF;
-        for (int x = originX; x < width; x += cell) {
+        int firstGridX = (int) Math.floor(-originX / cell);
+        int lastGridX = (int) Math.ceil((width - originX) / cell);
+        for (int gridX = firstGridX; gridX <= lastGridX; gridX++) {
+            int x = originX + (int) Math.round(gridX * cell);
             graphics.vLine(x, 0, height, color);
         }
-        for (int y = originY; y < height; y += cell) {
+        int firstGridY = (int) Math.floor(-originY / cell);
+        int lastGridY = (int) Math.ceil((height - originY) / cell);
+        for (int gridY = firstGridY; gridY <= lastGridY; gridY++) {
+            int y = originY + (int) Math.round(gridY * cell);
             graphics.hLine(0, width, y, color);
         }
     }
@@ -329,24 +424,90 @@ public class CircuitBoardScreen extends Screen {
     /** Ticks (at 20/s) for one glow pulse to travel the full length of a wire. */
     private static final float GLOW_PERIOD_TICKS = 30f;
 
-    private void drawWires(GuiGraphics graphics, float partialTick) {
+    private void drawWires(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
         float animTime = currentAnimTime(partialTick);
+        CircuitSyncPayload.WireData hoveredWire = wireStartNodeId == null ? wireAt(mouseX, mouseY) : null;
+        boolean hasVisibleWire = false;
         for (CircuitSyncPayload.WireData wire : wires) {
             CircuitSyncPayload.NodeData from = findNode(wire.fromNodeId());
             CircuitSyncPayload.NodeData to = findNode(wire.toNodeId());
             if (from == null || to == null) {
                 continue;
             }
-            int x1 = screenXForGrid(from.gridX());
-            int y1 = screenYForGrid(from.gridY());
-            int x2 = screenXForGrid(to.gridX());
-            int y2 = screenYForGrid(to.gridY());
-            boolean powered = from.signal() > 0;
-            drawLine(graphics, x1, y1, x2, y2, powered ? 0xFF993333 : 0xFF551A1A);
-            if (showWireFlow) {
-                drawFlowGlow(graphics, x1, y1, x2, y2, animTime, 1.0f);
+            int x1 = screenXForNode(from);
+            int y1 = screenYForNode(from);
+            int x2 = screenXForNode(to);
+            int y2 = screenYForNode(to);
+            if (lineIntersectsScreen(x1, y1, x2, y2)) {
+                hasVisibleWire = true;
+                break;
             }
         }
+
+        if (hasVisibleWire) {
+            VertexConsumer buffer = graphics.bufferSource().getBuffer(RenderType.gui());
+            for (CircuitSyncPayload.WireData wire : wires) {
+                CircuitSyncPayload.NodeData from = findNode(wire.fromNodeId());
+                CircuitSyncPayload.NodeData to = findNode(wire.toNodeId());
+                if (from == null || to == null) {
+                    continue;
+                }
+                int x1 = screenXForNode(from);
+                int y1 = screenYForNode(from);
+                int x2 = screenXForNode(to);
+                int y2 = screenYForNode(to);
+                if (lineIntersectsScreen(x1, y1, x2, y2)) {
+                    appendLineQuad(graphics, buffer, x1, y1, x2, y2,
+                            wire == hoveredWire ? 0xFFFF3333 : from.signal() > 0 ? 0xFF993333 : 0xFF551A1A);
+                }
+            }
+
+            if (showWireFlow) {
+                for (CircuitSyncPayload.WireData wire : wires) {
+                    CircuitSyncPayload.NodeData from = findNode(wire.fromNodeId());
+                    CircuitSyncPayload.NodeData to = findNode(wire.toNodeId());
+                    if (from == null || to == null) {
+                        continue;
+                    }
+                    int x1 = screenXForNode(from);
+                    int y1 = screenYForNode(from);
+                    int x2 = screenXForNode(to);
+                    int y2 = screenYForNode(to);
+                    if (lineIntersectsScreen(x1, y1, x2, y2)) {
+                        drawFlowGlow(graphics, buffer, x1, y1, x2, y2, animTime, 1.0f);
+                    }
+                }
+            }
+        }
+    }
+
+    private boolean lineIntersectsScreen(int x1, int y1, int x2, int y2) {
+        return Math.max(x1, x2) >= -4 && Math.min(x1, x2) <= width + 4
+                && Math.max(y1, y2) >= -4 && Math.min(y1, y2) <= height + 4;
+    }
+
+    private static void appendLineQuad(GuiGraphics graphics, VertexConsumer buffer,
+                                       int x1, int y1, int x2, int y2, int color) {
+        appendLineQuad(graphics, buffer, x1, y1, x2, y2, 1.0f, color);
+    }
+
+    private static void appendLineQuad(GuiGraphics graphics, VertexConsumer buffer,
+                                       float x1, float y1, float x2, float y2, float halfWidth, int color) {
+        double length = Math.hypot(x2 - x1, y2 - y1);
+        var matrix = graphics.pose().last().pose();
+        if (length < 1.0) {
+            buffer.addVertex(matrix, x1 - halfWidth, y1 - halfWidth, 0).setColor(color);
+            buffer.addVertex(matrix, x1 + halfWidth, y1 - halfWidth, 0).setColor(color);
+            buffer.addVertex(matrix, x1 + halfWidth, y1 + halfWidth, 0).setColor(color);
+            buffer.addVertex(matrix, x1 - halfWidth, y1 + halfWidth, 0).setColor(color);
+            return;
+        }
+        float offsetX = (float) (-(y2 - y1) / length * halfWidth);
+        float offsetY = (float) ((x2 - x1) / length * halfWidth);
+        buffer.addVertex(matrix, x1 + offsetX, y1 + offsetY, 0).setColor(color);
+        buffer.addVertex(matrix, x2 + offsetX, y2 + offsetY, 0).setColor(color);
+        buffer.addVertex(matrix, x2 - offsetX, y2 - offsetY, 0).setColor(color);
+        buffer.addVertex(matrix, x1 - offsetX, y1 - offsetY, 0).setColor(color);
     }
 
     /** Renders a preview of the wire that would be placed while wiring, from the start node to the cursor. */
@@ -358,11 +519,12 @@ public class CircuitBoardScreen extends Screen {
         if (start == null) {
             return;
         }
-        int x1 = screenXForGrid(start.gridX());
-        int y1 = screenYForGrid(start.gridY());
+        int x1 = screenXForNode(start);
+        int y1 = screenYForNode(start);
         drawLine(graphics, x1, y1, mouseX, mouseY, 0x80AA3333);
         if (showWireFlow) {
-            drawFlowGlow(graphics, x1, y1, mouseX, mouseY, currentAnimTime(partialTick), 0.6f);
+            VertexConsumer buffer = graphics.bufferSource().getBuffer(RenderType.gui());
+            drawFlowGlow(graphics, buffer, x1, y1, mouseX, mouseY, currentAnimTime(partialTick), 0.6f);
         }
     }
 
@@ -371,17 +533,23 @@ public class CircuitBoardScreen extends Screen {
         return gameTime + partialTick;
     }
 
-    /** Draws a soft yellow glow blob sliding from (x1,y1) to (x2,y2), showing the direction current flows. */
-    private void drawFlowGlow(GuiGraphics graphics, int x1, int y1, int x2, int y2, float animTime, float alpha) {
-        double length = Math.hypot(x2 - x1, y2 - y1);
-        if (length < 1) {
+    /** Draws a short subpixel segment along the wire, showing the direction current flows. */
+    private void drawFlowGlow(GuiGraphics graphics, VertexConsumer buffer,
+                              int x1, int y1, int x2, int y2, float animTime, float alpha) {
+        float dx = x2 - x1;
+        float dy = y2 - y1;
+        float length = (float) Math.hypot(dx, dy);
+        if (length < 1.0f) {
             return;
         }
         float phase = (animTime % GLOW_PERIOD_TICKS) / GLOW_PERIOD_TICKS;
-        int px = x1 + Math.round((x2 - x1) * phase);
-        int py = y1 + Math.round((y2 - y1) * phase);
-        graphics.fill(px - 3, py - 3, px + 4, py + 4, withAlpha(0xFFEE66, alpha * 0.25f));
-        graphics.fill(px - 1, py - 1, px + 2, py + 2, withAlpha(0xFFFFCC, alpha * 0.85f));
+        float centerX = x1 + dx * phase;
+        float centerY = y1 + dy * phase;
+        float alongX = dx / length * 3.5f;
+        float alongY = dy / length * 3.5f;
+        appendLineQuad(graphics, buffer,
+                centerX - alongX, centerY - alongY, centerX + alongX, centerY + alongY,
+                1.0f, withAlpha(0xFFFFCC, alpha));
     }
 
     private static int withAlpha(int rgb, float alpha) {
@@ -403,60 +571,22 @@ public class CircuitBoardScreen extends Screen {
     }
 
     private static int colorForKind(CircuitNodeKind kind) {
-        return switch (kind) {
-            case SEND -> 0xFF33AA33;
-            case RECEIVE -> 0xFF3355DD;
-            case AND_GATE -> 0xFFAA8800;
-            case OR_GATE -> 0xFFAA5500;
-            case NOT_GATE -> 0xFFAA2200;
-            case XOR_GATE -> 0xFFAA00AA;
-            case ADD_GATE -> 0xFF008888;
-            case SUB_GATE -> 0xFF880088;
-            case CONSTANT_GATE -> 0xFF888800;
-            case DELAY_GATE -> 0xFF555555;
-            case CLOCK_GATE -> 0xFF3388AA;
-            case TOGGLE_GATE -> 0xFFAA6600;
-            case THRESHOLD_GATE -> 0xFF669900;
-            case MIN_GATE -> 0xFF4444BB;
-            case MAX_GATE -> 0xFFBB4444;
-            case AVERAGE_GATE -> 0xFF7744BB;
-            case RAMP_GATE -> 0xFF00AA88;
-            case INVERT_GATE -> 0xFF993355;
-            case MEMORY_GATE -> 0xFF775533;
-            case SEQUENCER_GATE -> 0xFFCC8800;
-        };
+        return CircuitNodeStyle.colorForKind(kind);
     }
 
     private static String labelForKind(CircuitNodeKind kind) {
-        return switch (kind) {
-            case SEND -> "S";
-            case RECEIVE -> "R";
-            case AND_GATE -> "AND";
-            case OR_GATE -> "OR";
-            case NOT_GATE -> "NOT";
-            case XOR_GATE -> "XOR";
-            case ADD_GATE -> "ADD";
-            case SUB_GATE -> "SUB";
-            case CONSTANT_GATE -> "CONST";
-            case DELAY_GATE -> "DELAY";
-            case CLOCK_GATE -> "CLOCK";
-            case TOGGLE_GATE -> "TOGGLE";
-            case THRESHOLD_GATE -> "THRESH";
-            case MIN_GATE -> "MIN";
-            case MAX_GATE -> "MAX";
-            case AVERAGE_GATE -> "AVG";
-            case RAMP_GATE -> "RAMP";
-            case INVERT_GATE -> "INV";
-            case MEMORY_GATE -> "MEM";
-            case SEQUENCER_GATE -> "SEQ";
-        };
+        return CircuitNodeStyle.labelForKind(kind);
     }
 
     private void drawNodes(GuiGraphics graphics, int mouseX, int mouseY) {
         int radius = Math.max(3, Math.round(NODE_RADIUS * zoom));
         for (CircuitSyncPayload.NodeData node : nodes) {
-            int x = screenXForGrid(node.gridX());
-            int y = screenYForGrid(node.gridY());
+            int x = screenXForNode(node);
+            int y = screenYForNode(node);
+            if (x + radius + 24 < 0 || x - radius - 24 > width
+                    || y + radius + 24 < 0 || y - radius - 24 > height) {
+                continue;
+            }
             CircuitNodeKind kind = node.kindEnum();
             int color = colorForKind(kind);
             if (wireStartNodeId != null && wireStartNodeId == node.id()) {
@@ -496,19 +626,52 @@ public class CircuitBoardScreen extends Screen {
     }
 
     private CircuitSyncPayload.NodeData findNode(int id) {
-        for (CircuitSyncPayload.NodeData node : nodes) {
-            if (node.id() == id) {
-                return node;
+        return nodesById.get(id);
+    }
+
+    private CircuitSyncPayload.WireData wireAt(double mouseX, double mouseY) {
+        CircuitSyncPayload.WireData closest = null;
+        double closestDistanceSquared = 25.0;
+        for (CircuitSyncPayload.WireData wire : wires) {
+            CircuitSyncPayload.NodeData from = findNode(wire.fromNodeId());
+            CircuitSyncPayload.NodeData to = findNode(wire.toNodeId());
+            if (from == null || to == null) {
+                continue;
+            }
+            int x1 = screenXForNode(from);
+            int y1 = screenYForNode(from);
+            int x2 = screenXForNode(to);
+            int y2 = screenYForNode(to);
+            if (!lineIntersectsScreen(x1, y1, x2, y2)) {
+                continue;
+            }
+            double distanceSquared = distanceToLineSegmentSquared(mouseX, mouseY, x1, y1, x2, y2);
+            if (distanceSquared <= closestDistanceSquared) {
+                closest = wire;
+                closestDistanceSquared = distanceSquared;
             }
         }
-        return null;
+        return closest;
+    }
+
+    private static double distanceToLineSegmentSquared(double px, double py, double x1, double y1, double x2, double y2) {
+        double dx = x2 - x1;
+        double dy = y2 - y1;
+        double lengthSquared = dx * dx + dy * dy;
+        if (lengthSquared == 0.0) {
+            return (px - x1) * (px - x1) + (py - y1) * (py - y1);
+        }
+        double progress = Math.max(0.0, Math.min(1.0, ((px - x1) * dx + (py - y1) * dy) / lengthSquared));
+        double nearestX = x1 + progress * dx;
+        double nearestY = y1 + progress * dy;
+        return (px - nearestX) * (px - nearestX) + (py - nearestY) * (py - nearestY);
     }
 
     private CircuitSyncPayload.NodeData nodeAt(double mouseX, double mouseY) {
         int radius = Math.max(3, Math.round(NODE_RADIUS * zoom));
         for (CircuitSyncPayload.NodeData node : nodes) {
-            int x = screenXForGrid(node.gridX());
-            int y = screenYForGrid(node.gridY());
+            int x = screenXForNode(node);
+            int y = screenYForNode(node);
             if (Math.abs(mouseX - x) <= radius && Math.abs(mouseY - y) <= radius) {
                 return node;
             }
@@ -524,8 +687,8 @@ public class CircuitBoardScreen extends Screen {
             if (!node.kindEnum().isRedstoneLink()) {
                 continue;
             }
-            int x = screenXForGrid(node.gridX());
-            int y = screenYForGrid(node.gridY());
+            int x = screenXForNode(node);
+            int y = screenYForNode(node);
             int firstX = x - radius - 8;
             int lastX = x + radius - 8;
             int iconY = y - 8;
@@ -631,8 +794,11 @@ public class CircuitBoardScreen extends Screen {
                 // Shift-click an existing node to cycle its kind.
                 PacketDistributor.sendToServer(new SetNodeKindPayload(boardPos, clicked.id(), nextKind(clicked.kindEnum()).ordinal()));
             } else {
-                // Plain left-click on an existing node removes it.
-                PacketDistributor.sendToServer(new RemoveNodePayload(boardPos, clicked.id()));
+                pendingNodeDragId = clicked.id();
+                movingNodeGridX = clicked.gridX();
+                movingNodeGridY = clicked.gridY();
+                dragStartMouseX = mouseX;
+                dragStartMouseY = mouseY;
             }
             return true;
         } else if (button == 1) {
@@ -645,6 +811,12 @@ public class CircuitBoardScreen extends Screen {
                 } else {
                     PacketDistributor.sendToServer(new SetWirePayload(boardPos, wireStartNodeId, clicked.id(), true));
                     wireStartNodeId = null;
+                }
+            } else if (wireStartNodeId == null) {
+                CircuitSyncPayload.WireData clickedWire = wireAt(mouseX, mouseY);
+                if (clickedWire != null) {
+                    PacketDistributor.sendToServer(new SetWirePayload(
+                            boardPos, clickedWire.fromNodeId(), clickedWire.toNodeId(), false));
                 }
             } else {
                 wireStartNodeId = null;
@@ -660,6 +832,22 @@ public class CircuitBoardScreen extends Screen {
     @Override
     public boolean mouseDragged(double mouseX, double mouseY, int button, double dragX, double dragY) {
         if (draggingHotbarSlot >= 0) {
+            return true;
+        }
+        if (button == 0 && pendingNodeDragId != null) {
+            if (!movingNode && Math.hypot(mouseX - dragStartMouseX, mouseY - dragStartMouseY) >= 3.0) {
+                movingNode = true;
+            }
+            if (movingNode) {
+                int targetGridX = gridXForScreen(mouseX);
+                int targetGridY = gridYForScreen(mouseY);
+                boolean occupied = nodes.stream().anyMatch(node -> node.id() != pendingNodeDragId
+                        && node.gridX() == targetGridX && node.gridY() == targetGridY);
+                if (!occupied) {
+                    movingNodeGridX = targetGridX;
+                    movingNodeGridY = targetGridY;
+                }
+            }
             return true;
         }
         if (button == 2 && mouseY >= 34) {
@@ -680,6 +868,18 @@ public class CircuitBoardScreen extends Screen {
     @Override
     public boolean mouseReleased(double mouseX, double mouseY, int button) {
         dragging = false;
+        if (pendingNodeDragId != null && button == 0) {
+            int nodeId = pendingNodeDragId;
+            pendingNodeDragId = null;
+            if (movingNode) {
+                movingNode = false;
+                PacketDistributor.sendToServer(new MoveNodePayload(
+                        boardPos, nodeId, movingNodeGridX, movingNodeGridY));
+            } else {
+                PacketDistributor.sendToServer(new RemoveNodePayload(boardPos, nodeId));
+            }
+            return true;
+        }
         if (draggingHotbarSlot >= 0 && button == 0) {
             int slot = draggingHotbarSlot;
             draggingHotbarSlot = -1;
@@ -701,7 +901,7 @@ public class CircuitBoardScreen extends Screen {
     public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
         if (isOverKindDropdown(mouseX, mouseY)) {
             // Scroll the dropdown list instead of zooming the grid while the cursor is over it.
-            int maxScroll = Math.max(0, CircuitNodeKind.values().length - KIND_DROPDOWN_MAX_VISIBLE);
+            int maxScroll = Math.max(0, availableKinds.length - KIND_DROPDOWN_MAX_VISIBLE);
             kindDropdownScroll = Math.max(0, Math.min(maxScroll, kindDropdownScroll - (int) Math.signum(scrollY)));
             return true;
         }

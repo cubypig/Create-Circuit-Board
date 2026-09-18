@@ -7,13 +7,7 @@
       "entries": [
         {
           "type": "minecraft:item",
-          "name": "createcircuitboard:circuit_board",
-          "functions": [
-            {
-              "function": "minecraft:copy_components",
-              "source": "block_entity"
-            }
-          ]
+          "name": "createcircuitboard:circuit_board"
         }
       ],
       "conditions": [

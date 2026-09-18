@@ -26,7 +26,8 @@ public enum CircuitNodeKind {
     RAMP_GATE(false, true, 1),
     INVERT_GATE(false, true, 1),
     MEMORY_GATE(false, true, 2),
-    SEQUENCER_GATE(false, true, 1);
+    SEQUENCER_GATE(false, true, 1),
+    DRIVE_BY_SABLE(false, true, 0);
 
     private final boolean redstoneLink;
     private final boolean gate;
@@ -58,7 +59,8 @@ public enum CircuitNodeKind {
     /** Whether this node has a player-configurable numeric value (emitted strength, delay ticks, threshold, etc). */
     public boolean isConfigurable() {
         return this == CONSTANT_GATE || this == DELAY_GATE || this == CLOCK_GATE
-                || this == THRESHOLD_GATE || this == RAMP_GATE || this == SEQUENCER_GATE;
+                || this == THRESHOLD_GATE || this == RAMP_GATE || this == SEQUENCER_GATE
+                || this == DRIVE_BY_SABLE;
     }
 
     /** Minimum number of incoming wires this gate expects (informational, used by the UI). */
@@ -73,8 +75,14 @@ public enum CircuitNodeKind {
             case RAMP_GATE -> 1;
             case SEQUENCER_GATE -> 4;
             case THRESHOLD_GATE -> 8;
+            case DRIVE_BY_SABLE -> 1;
             default -> 0;
         };
+    }
+
+    public boolean isAvailable() {
+        return this != DRIVE_BY_SABLE
+                || com.ehren.createcircuitboard.compat.DriveBySableCompat.isLoaded();
     }
 
     public static CircuitNodeKind byId(int id) {

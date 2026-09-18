@@ -30,3 +30,10 @@ type="required"
 versionRange="[6.0.0,)"
 ordering="AFTER"
 side="BOTH"
+
+[[dependencies.createcircuitboard]]
+modId="drivebysable"
+type="optional"
+versionRange="[r1.5.2,)"
+ordering="AFTER"
+side="BOTH"

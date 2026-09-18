@@ -27,6 +27,7 @@ public final class CircuitBoardNetworking {
 
         registrar.playToServer(AddNodePayload.TYPE, AddNodePayload.CODEC, CircuitBoardNetworking::handleAddNode);
         registrar.playToServer(RemoveNodePayload.TYPE, RemoveNodePayload.CODEC, CircuitBoardNetworking::handleRemoveNode);
+        registrar.playToServer(MoveNodePayload.TYPE, MoveNodePayload.CODEC, CircuitBoardNetworking::handleMoveNode);
         registrar.playToServer(SetNodeKindPayload.TYPE, SetNodeKindPayload.CODEC, CircuitBoardNetworking::handleSetNodeKind);
         registrar.playToServer(SetNodeFrequencyPayload.TYPE, SetNodeFrequencyPayload.CODEC, CircuitBoardNetworking::handleSetNodeFrequency);
         registrar.playToServer(SetNodeConfigValuePayload.TYPE, SetNodeConfigValuePayload.CODEC, CircuitBoardNetworking::handleSetNodeConfigValue);
@@ -80,7 +81,11 @@ public final class CircuitBoardNetworking {
             if (board == null) {
                 return;
             }
-            board.addNode(payload.gridX(), payload.gridY(), CircuitNodeKind.byId(payload.kind()));
+            CircuitNodeKind kind = CircuitNodeKind.byId(payload.kind());
+            if (!kind.isAvailable()) {
+                return;
+            }
+            board.addNode(payload.gridX(), payload.gridY(), kind);
             syncAndBroadcast(board);
         });
     }
@@ -97,6 +102,18 @@ public final class CircuitBoardNetworking {
         });
     }
 
+    private static void handleMoveNode(MoveNodePayload payload, net.neoforged.neoforge.network.handling.IPayloadContext context) {
+        context.enqueueWork(() -> {
+            ServerPlayer player = (ServerPlayer) context.player();
+            CircuitBoardBlockEntity board = resolveBoard(player, payload.boardPos());
+            if (board == null) {
+                return;
+            }
+            board.moveNode(payload.nodeId(), payload.gridX(), payload.gridY());
+            syncAndBroadcast(board);
+        });
+    }
+
     private static void handleSetNodeKind(SetNodeKindPayload payload, net.neoforged.neoforge.network.handling.IPayloadContext context) {
         context.enqueueWork(() -> {
             ServerPlayer player = (ServerPlayer) context.player();
@@ -104,7 +121,11 @@ public final class CircuitBoardNetworking {
             if (board == null) {
                 return;
             }
-            board.setNodeKind(payload.nodeId(), CircuitNodeKind.byId(payload.kind()));
+            CircuitNodeKind kind = CircuitNodeKind.byId(payload.kind());
+            if (!kind.isAvailable()) {
+                return;
+            }
+            board.setNodeKind(payload.nodeId(), kind);
             syncAndBroadcast(board);
         });
     }

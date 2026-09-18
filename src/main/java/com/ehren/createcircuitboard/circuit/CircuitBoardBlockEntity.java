@@ -1,16 +1,15 @@
 package com.ehren.createcircuitboard.circuit;
 
 import com.ehren.createcircuitboard.CreateCircuitBoardMod;
+import com.ehren.createcircuitboard.compat.DriveBySableCompat;
 import com.simibubi.create.Create;
+import com.simibubi.create.api.schematic.nbt.PartialSafeNBT;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderLookup;
-import net.minecraft.core.component.DataComponentMap;
-import net.minecraft.core.component.DataComponents;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.component.CustomData;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntityType;
 import net.minecraft.world.level.block.state.BlockState;
@@ -27,15 +26,20 @@ import java.util.concurrent.atomic.AtomicInteger;
  * Each node is individually registered into Create's global redstone link network
  * so it interoperates bidirectionally with real in-world Redstone Link blocks.
  */
-public final class CircuitBoardBlockEntity extends BlockEntity {
+public final class CircuitBoardBlockEntity extends BlockEntity implements PartialSafeNBT {
+    private static final int MAX_REENTRANT_PROPAGATION_PASSES = 16;
+
     private final AtomicInteger nextNodeId = new AtomicInteger(0);
     private final Map<Integer, CircuitNode> nodes = new HashMap<>();
     private final Map<Integer, CircuitLinkNode> linkNodes = new HashMap<>();
+    private final Map<Integer, Integer> publishedDriveBySableSignals = new HashMap<>();
     private final List<CircuitWire> wires = new ArrayList<>();
     /** Count of nodes whose kind is tick-driven (DELAY/CLOCK/TOGGLE/RAMP/SEQUENCER), kept in sync as
      *  nodes are added/removed/re-kinded so {@link #tickStatefulGates()} can skip iterating the whole
      *  node map on every server tick for boards that don't have any (the common case). */
     private int statefulGateCount;
+    private boolean propagatingSignals;
+    private boolean propagationRequested;
 
     public CircuitBoardBlockEntity(BlockEntityType<?> type, BlockPos pos, BlockState state) {
         super(type, pos, state);
@@ -67,6 +71,9 @@ public final class CircuitBoardBlockEntity extends BlockEntity {
         if (isStatefulGate(kind)) {
             statefulGateCount++;
         }
+        if (kind == CircuitNodeKind.DRIVE_BY_SABLE) {
+            node.setAuxA(DriveBySableCompat.getSinkSignal(this, node.getConfigValue()));
+        }
         registerLinkIfNeeded(node);
         setChanged();
         propagateSignals();
@@ -82,6 +89,17 @@ public final class CircuitBoardBlockEntity extends BlockEntity {
         unregisterLink(nodeId);
         setChanged();
         propagateSignals();
+    }
+
+    public void moveNode(int nodeId, int gridX, int gridY) {
+        CircuitNode node = nodes.get(nodeId);
+        if (node == null || node.getGridX() == gridX && node.getGridY() == gridY
+                || nodes.values().stream().anyMatch(other -> other.getId() != nodeId
+                && other.getGridX() == gridX && other.getGridY() == gridY)) {
+            return;
+        }
+        node.setGridPos(gridX, gridY);
+        setChanged();
     }
 
     public void setNodeKind(int nodeId, CircuitNodeKind kind) {
@@ -101,6 +119,12 @@ public final class CircuitBoardBlockEntity extends BlockEntity {
             unregisterLink(nodeId);
         }
         node.setKind(kind);
+        if (kind == CircuitNodeKind.DRIVE_BY_SABLE) {
+            if (node.getConfigValue() < 1 || node.getConfigValue() > 100) {
+                node.setConfigValue(kind.defaultConfigValue());
+            }
+            node.setAuxA(DriveBySableCompat.getSinkSignal(this, node.getConfigValue()));
+        }
         if (!wasLink && willBeLink) {
             registerLinkIfNeeded(node);
         } else if (wasLink && willBeLink) {
@@ -144,7 +168,11 @@ public final class CircuitBoardBlockEntity extends BlockEntity {
         if (node == null) {
             return;
         }
-        node.setSignal(networkPower);
+        int clampedPower = clampSignal(networkPower);
+        if (node.getSignal() == clampedPower) {
+            return;
+        }
+        node.setSignal(clampedPower);
         setChanged();
         propagateSignals();
     }
@@ -181,6 +209,29 @@ public final class CircuitBoardBlockEntity extends BlockEntity {
      * the network is stable. Wires are directional: signal flows from -> to.
      */
     public void propagateSignals() {
+        if (propagatingSignals) {
+            propagationRequested = true;
+            return;
+        }
+
+        propagatingSignals = true;
+        try {
+            for (int pass = 0; pass < MAX_REENTRANT_PROPAGATION_PASSES; pass++) {
+                propagationRequested = false;
+                propagateSignalsUntilStable();
+                publishDriveBySableSignals();
+                if (!propagationRequested) {
+                    break;
+                }
+            }
+            setChanged();
+        } finally {
+            propagatingSignals = false;
+            propagationRequested = false;
+        }
+    }
+
+    private void propagateSignalsUntilStable() {
         int maxIterations = nodes.size() + wires.size() + 4;
         boolean changedAny = true;
         for (int iteration = 0; iteration < maxIterations && changedAny; iteration++) {
@@ -219,7 +270,6 @@ public final class CircuitBoardBlockEntity extends BlockEntity {
                 }
             }
         }
-        setChanged();
     }
 
     private static int evaluateGate(CircuitNode node, List<Integer> inputs) {
@@ -254,6 +304,8 @@ public final class CircuitBoardBlockEntity extends BlockEntity {
             // MEMORY_GATE: first wire is data, second is a write-enable trigger. While enable is high,
             // output tracks data; when enable drops, output holds its last value (a simple level-latch).
             case MEMORY_GATE -> (inputs.size() >= 2 && inputs.get(1) > 0) ? clampSignal(inputs.get(0)) : node.getSignal();
+            case DRIVE_BY_SABLE -> Math.max(node.getAuxA(),
+                    inputs.stream().mapToInt(Integer::intValue).max().orElse(0));
             default -> 0;
         };
     }
@@ -321,13 +373,22 @@ public final class CircuitBoardBlockEntity extends BlockEntity {
                 }
                 case RAMP_GATE -> {
                     int target = firstInputSignal(node);
-                    int step = Math.max(1, node.getConfigValue());
                     int current = node.getSignal();
                     if (current != target) {
-                        int diff = target - current;
-                        int move = Math.max(-step, Math.min(step, diff));
-                        node.setSignal(clampSignal(current + move));
-                        changed = true;
+                        int ticksPerStep = Math.max(1, node.getConfigValue());
+                        int ticksWaited = node.getAuxA() + 1;
+                        if (ticksWaited >= ticksPerStep) {
+                            int step = target > current ? 1 : -1;
+                            node.setSignal(clampSignal(current + step));
+                            node.setAuxA(0);
+                            changed = true;
+                        } else {
+                            node.setAuxA(ticksWaited);
+                        }
+                    } else if (node.getAuxA() != 0) {
+                        // Already caught up to the target: reset the counter so the next step
+                        // (once the input changes again) waits the full interval, not a partial one.
+                        node.setAuxA(0);
                     }
                 }
                 case SEQUENCER_GATE -> {
@@ -362,12 +423,59 @@ public final class CircuitBoardBlockEntity extends BlockEntity {
         int clamped = switch (node.getKind()) {
             case CONSTANT_GATE, THRESHOLD_GATE -> clampSignal(value);
             case SEQUENCER_GATE -> Math.max(2, Math.min(8, value));
-            case RAMP_GATE -> Math.max(1, Math.min(15, value));
+            case RAMP_GATE -> Math.max(1, value);
+            case DRIVE_BY_SABLE -> Math.max(1, Math.min(100, value));
             default -> Math.max(0, value);
         };
         node.setConfigValue(clamped);
+        if (node.getKind() == CircuitNodeKind.DRIVE_BY_SABLE) {
+            node.setAuxA(DriveBySableCompat.getSinkSignal(this, clamped));
+        }
         setChanged();
         propagateSignals();
+    }
+
+    public void setDriveBySableInput(int channel, int signal) {
+        int clampedSignal = clampSignal(signal);
+        boolean changed = false;
+        for (CircuitNode node : nodes.values()) {
+            if (node.getKind() == CircuitNodeKind.DRIVE_BY_SABLE
+                    && node.getConfigValue() == channel && node.getAuxA() != clampedSignal) {
+                node.setAuxA(clampedSignal);
+                changed = true;
+            }
+        }
+        if (changed) {
+            propagateSignals();
+            com.ehren.createcircuitboard.circuit.network.CircuitBoardNetworking.broadcastSync(this);
+        }
+    }
+
+    private void publishDriveBySableSignals() {
+        if (level == null || level.isClientSide) {
+            return;
+        }
+        Map<Integer, Integer> currentSignals = new HashMap<>();
+        for (CircuitNode node : nodes.values()) {
+            if (node.getKind() == CircuitNodeKind.DRIVE_BY_SABLE) {
+                currentSignals.merge(node.getConfigValue(), clampSignal(node.getSignal()), Math::max);
+            }
+        }
+
+        Map<Integer, Integer> previousSignals = new HashMap<>(publishedDriveBySableSignals);
+        publishedDriveBySableSignals.clear();
+        publishedDriveBySableSignals.putAll(currentSignals);
+
+        for (int channel : previousSignals.keySet()) {
+            if (!currentSignals.containsKey(channel)) {
+                DriveBySableCompat.setSourceSignal(this, channel, 0);
+            }
+        }
+        for (Map.Entry<Integer, Integer> entry : currentSignals.entrySet()) {
+            if (!entry.getValue().equals(previousSignals.get(entry.getKey()))) {
+                DriveBySableCompat.setSourceSignal(this, entry.getKey(), entry.getValue());
+            }
+        }
     }
 
     public void setNodeLabel(int nodeId, String label) {
@@ -409,6 +517,9 @@ public final class CircuitBoardBlockEntity extends BlockEntity {
         if (level != null && !level.isClientSide) {
             for (CircuitNode node : nodes.values()) {
                 registerLinkIfNeeded(node);
+                if (node.getKind() == CircuitNodeKind.DRIVE_BY_SABLE) {
+                    node.setAuxA(DriveBySableCompat.getSinkSignal(this, node.getConfigValue()));
+                }
             }
             propagateSignals();
         }
@@ -416,13 +527,15 @@ public final class CircuitBoardBlockEntity extends BlockEntity {
 
     @Override
     public void setRemoved() {
-        super.setRemoved();
         if (level != null && !level.isClientSide) {
             for (CircuitLinkNode linkNode : linkNodes.values()) {
                 Create.REDSTONE_LINK_NETWORK_HANDLER.removeFromNetwork(level, linkNode);
             }
+            DriveBySableCompat.clearSourceSignals(this);
         }
         linkNodes.clear();
+        publishedDriveBySableSignals.clear();
+        super.setRemoved();
     }
 
     @Override
@@ -462,6 +575,11 @@ public final class CircuitBoardBlockEntity extends BlockEntity {
             wireList.add(wireTag);
         }
         tag.put("Wires", wireList);
+    }
+
+    @Override
+    public void writeSafe(CompoundTag tag, HolderLookup.Provider registries) {
+        saveAdditional(tag, registries);
     }
 
     @Override
@@ -511,18 +629,4 @@ public final class CircuitBoardBlockEntity extends BlockEntity {
         return tag;
     }
 
-    /**
-     * Exposes our saved NBT (nodes/wires/signals/config/labels) as the standard block-entity-data
-     * component, so it gets picked up by {@code minecraft:copy_components} loot functions (and
-     * anything else that reads {@link BlockEntity#collectComponents()}) the same way {@link #saveToItem}
-     * already does for creative pick-block — otherwise it only carries metadata like a fresh block.
-     */
-    @Override
-    protected void collectImplicitComponents(DataComponentMap.Builder builder) {
-        super.collectImplicitComponents(builder);
-        if (level != null) {
-            CompoundTag tag = saveCustomOnly(level.registryAccess());
-            builder.set(DataComponents.BLOCK_ENTITY_DATA, CustomData.of(tag));
-        }
-    }
 }
