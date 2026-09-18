@@ -48,8 +48,8 @@ public class CircuitBoardScreen extends Screen {
     private static final int HOTBAR_Y_MARGIN = 8;
     /** Shown in the node counter when the board has the creative upgrade. */
     private static final String UNLIMITED_SYMBOL = "\u221E";
-    /** Right edge of the widgets in the top bar, used to keep the node counter clear of them. */
-    private static final int TOP_BAR_RIGHT_EDGE = 280;
+    /** Vertical gap between the node counter and the hotbar below it. */
+    private static final int NODE_COUNTER_GAP = 12;
 
     private final BlockPos boardPos;
     private final CircuitNodeKind[] availableKinds = java.util.Arrays.stream(CircuitNodeKind.values())
@@ -130,11 +130,10 @@ public class CircuitBoardScreen extends Screen {
                 hasUnlimitedNodes() ? UNLIMITED_SYMBOL : String.valueOf(nodeCapacity));
         int color = isAtNodeLimit() ? 0xFF5555 : 0xFFFFFF;
 
-        int x = width - font.width(text) - 10;
-        // Drop to the row below if the top bar's buttons would otherwise be overlapped on a
-        // narrow window or at a large GUI scale.
-        int y = x < TOP_BAR_RIGHT_EDGE + 6 ? 36 : 14;
-        graphics.drawString(font, text, x, y, color);
+        // Bottom right, sitting just above the hotbar row. The hotbar is centred, so this corner
+        // stays clear of it at any window size or GUI scale.
+        int y = height - HOTBAR_SLOT_SIZE - HOTBAR_Y_MARGIN - NODE_COUNTER_GAP;
+        graphics.drawString(font, text, width - font.width(text) - 10, y, color);
     }
 
     @Override

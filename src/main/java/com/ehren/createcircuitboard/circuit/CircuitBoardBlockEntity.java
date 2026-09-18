@@ -781,12 +781,26 @@ public final class CircuitBoardBlockEntity extends BlockEntity implements Partia
     @Override
     public void onDataPacket(Connection net, ClientboundBlockEntityDataPacket packet, HolderLookup.Provider registries) {
         super.onDataPacket(net, packet, registries);
-        if (level != null && level.isClientSide) {
-            // The cover may have changed, so the cached model data has to be rebuilt and the chunk redrawn.
-            requestModelDataUpdate();
-            BlockState state = getBlockState();
-            level.sendBlockUpdated(worldPosition, state, state, Block.UPDATE_KNOWN_SHAPE);
+        redrawCover();
+    }
+
+    @Override
+    public void handleUpdateTag(CompoundTag tag, HolderLookup.Provider registries) {
+        super.handleUpdateTag(tag, registries);
+        // On chunk load the block entity is registered (and its model data first requested) before
+        // this tag arrives, so without refreshing here the board would be meshed as uncovered and
+        // stay that way until something else happened to trigger a block update.
+        redrawCover();
+    }
+
+    /** Rebuilds cached model data and re-meshes the block, so a cover change actually shows up. */
+    private void redrawCover() {
+        if (level == null || !level.isClientSide) {
+            return;
         }
+        requestModelDataUpdate();
+        BlockState state = getBlockState();
+        level.sendBlockUpdated(worldPosition, state, state, Block.UPDATE_KNOWN_SHAPE);
     }
 
     @Override
