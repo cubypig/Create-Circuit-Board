@@ -67,6 +67,10 @@ public final class CircuitBoardBlockEntity extends BlockEntity implements Partia
     /** How many nodes this board may hold, or {@link #UNLIMITED_NODES}. Raised by upgrade items. */
     private int nodeCapacity = BASE_NODE_LIMIT;
 
+    /** Cover state the client has already meshed, so redraws only happen on a real change. */
+    private boolean renderedCovered;
+    private BlockState renderedCoverMaterial = AllBlocks.COPYCAT_BASE.getDefaultState();
+
     public CircuitBoardBlockEntity(BlockEntityType<?> type, BlockPos pos, BlockState state) {
         super(type, pos, state);
     }
@@ -793,11 +797,24 @@ public final class CircuitBoardBlockEntity extends BlockEntity implements Partia
         redrawCover();
     }
 
-    /** Rebuilds cached model data and re-meshes the block, so a cover change actually shows up. */
+    /**
+     * Rebuilds cached model data and re-meshes the block so a cover change shows up.
+     *
+     * Only does so when the cover actually changed: this runs from {@code handleUpdateTag} for
+     * every board on every chunk load, and a client-side block update dirties a 3x3x3 region of
+     * sections, so firing it unconditionally re-meshed up to eight chunk sections per board for no
+     * reason.
+     */
     private void redrawCover() {
         if (level == null || !level.isClientSide) {
             return;
         }
+        if (covered == renderedCovered && coverMaterial == renderedCoverMaterial) {
+            return;
+        }
+        renderedCovered = covered;
+        renderedCoverMaterial = coverMaterial;
+
         requestModelDataUpdate();
         BlockState state = getBlockState();
         level.sendBlockUpdated(worldPosition, state, state, Block.UPDATE_KNOWN_SHAPE);
