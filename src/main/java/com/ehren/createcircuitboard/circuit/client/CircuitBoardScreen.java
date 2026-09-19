@@ -13,6 +13,7 @@ import com.ehren.createcircuitboard.circuit.network.SetNodeKindPayload;
 import com.ehren.createcircuitboard.circuit.network.SetNodeLabelPayload;
 import com.ehren.createcircuitboard.circuit.network.SetWirePayload;
 import com.mojang.blaze3d.systems.RenderSystem;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
@@ -327,11 +328,21 @@ public class CircuitBoardScreen extends Screen {
         drawWires(graphics, mouseX, mouseY);
         drawWirePreview(graphics, mouseX, mouseY);
         drawNodes(graphics, mouseX, mouseY);
-        // Resolve the node layer (including its labels) before anything on top of it is drawn.
-        // GuiGraphics batches fills, items and text separately and resolves them by render type
-        // rather than call order, so without this the node labels would paint over the buttons
-        // and the dropdown even though the nodes are drawn first.
+        // Seal off the node layer so nothing in it can occlude the UI drawn on top.
+        //
+        // GUI draws are depth-tested (RenderType.gui uses LEQUAL and writes depth), and the node
+        // layer writes depth well in front of z=0: GuiGraphics.renderItem offsets items by z+150
+        // and renderItemDecorations draws stack counts at z+200. The buttons and the dropdown draw
+        // at z=0, so they failed the depth test wherever the node layer had already written a
+        // nearer value and got punched through - regardless of draw order, which is why simply
+        // drawing the nodes first never fixed it.
+        //
+        // Flushing first forces the pending node geometry out (the wires go through a raw
+        // bufferSource and are not auto-flushed), then clearing the depth buffer lets every later
+        // draw pass the test, making submission order the only thing that decides what is on top.
+        // Same approach vanilla uses in PopupScreen#renderBackground.
         graphics.flush();
+        RenderSystem.clear(256, Minecraft.ON_OSX);
         super.render(graphics, mouseX, mouseY, partialTick);
         drawNodeCounter(graphics);
 
