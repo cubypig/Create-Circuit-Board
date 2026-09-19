@@ -236,6 +236,68 @@ public final class CircuitBoardBlockEntity extends BlockEntity implements Partia
         setChanged();
     }
 
+    /**
+     * Wipes this board and rebuilds it from a saved blueprint, returning false and leaving the board
+     * untouched if the circuit needs more nodes than the board can hold. Only the design is restored;
+     * signals, gate timers and delay buffers all start fresh.
+     *
+     * <p>The blueprint is re-sanitized here rather than trusted, because it reaches the server from a
+     * client-side file that may have been hand-edited or produced by a different version of the mod.
+     */
+    public boolean applyBlueprint(CircuitBlueprint blueprint) {
+        CircuitBlueprint clean = blueprint.sanitized();
+        if (!hasUnlimitedNodes() && clean.nodeCount() > nodeCapacity) {
+            return false;
+        }
+
+        // Leave every Create redstone-link network before dropping the nodes that joined them,
+        // or the network handler keeps stale entries pointing at nodes that no longer exist.
+        for (Integer linkedNodeId : new ArrayList<>(linkNodes.keySet())) {
+            unregisterLink(linkedNodeId);
+        }
+        nodes.clear();
+        wires.clear();
+        statefulGateCount = 0;
+        // Deliberately not resetting nextNodeId: a packet already in flight from a client that still
+        // has the old grid would otherwise land on a reused id and edit an unrelated new node.
+
+        int[] assignedIds = new int[clean.nodeCount()];
+        for (int i = 0; i < clean.nodeCount(); i++) {
+            CircuitBlueprint.Node definition = clean.nodes().get(i);
+            CircuitNodeKind kind = definition.kindEnum();
+            int id = nextNodeId.getAndIncrement();
+            CircuitNode node = new CircuitNode(id, definition.gridX(), definition.gridY(), kind);
+            node.setConfigValue(definition.configValue());
+            node.setLabel(definition.label());
+            node.setFrequencySlot(true, definition.frequencies().first());
+            node.setFrequencySlot(false, definition.frequencies().last());
+            if (kind == CircuitNodeKind.DRIVE_BY_SABLE) {
+                node.setAuxA(DriveBySableCompat.getSinkSignal(this, definition.configValue()));
+            }
+            nodes.put(id, node);
+            if (isStatefulGate(kind)) {
+                statefulGateCount++;
+            }
+            assignedIds[i] = id;
+        }
+
+        for (CircuitBlueprint.Wire wire : clean.wires()) {
+            wires.add(new CircuitWire(assignedIds[wire.fromIndex()], assignedIds[wire.toIndex()]));
+        }
+
+        // Joining a Create redstone-link network can synchronously deliver power back through
+        // onNodeReceivedStrength, which propagates. Registering only once the nodes and wires are
+        // all in place means those callbacks see a complete board instead of a half-built one, and
+        // collapses what would otherwise be one propagation per link node into the single pass below.
+        for (int id : assignedIds) {
+            registerLinkIfNeeded(nodes.get(id));
+        }
+
+        setChanged();
+        propagateSignals();
+        return true;
+    }
+
     public void setNodeKind(int nodeId, CircuitNodeKind kind) {
         CircuitNode node = nodes.get(nodeId);
         if (node == null) {
@@ -554,13 +616,7 @@ public final class CircuitBoardBlockEntity extends BlockEntity implements Partia
         if (node == null || !node.getKind().isConfigurable()) {
             return;
         }
-        int clamped = switch (node.getKind()) {
-            case CONSTANT_GATE, THRESHOLD_GATE -> clampSignal(value);
-            case SEQUENCER_GATE -> Math.max(2, Math.min(8, value));
-            case RAMP_GATE -> Math.max(1, value);
-            case DRIVE_BY_SABLE -> Math.max(1, Math.min(100, value));
-            default -> Math.max(0, value);
-        };
+        int clamped = node.getKind().clampConfigValue(value);
         node.setConfigValue(clamped);
         if (node.getKind() == CircuitNodeKind.DRIVE_BY_SABLE) {
             node.setAuxA(DriveBySableCompat.getSinkSignal(this, clamped));

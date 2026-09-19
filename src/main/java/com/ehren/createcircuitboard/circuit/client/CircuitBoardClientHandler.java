@@ -11,6 +11,9 @@ public final class CircuitBoardClientHandler {
 
     public static void openScreen(BlockPos boardPos) {
         Minecraft minecraft = Minecraft.getInstance();
+        // Make sure the circuits folder exists as soon as a board is opened, so a player can drop
+        // shared circuit files into it without having to visit the save/load screen first.
+        CircuitStorage.folder();
         minecraft.setScreen(new CircuitBoardScreen(boardPos));
     }
 

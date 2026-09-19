@@ -1,6 +1,7 @@
 package com.ehren.createcircuitboard.circuit.client;
 
 import com.mojang.blaze3d.vertex.VertexConsumer;
+import com.ehren.createcircuitboard.circuit.CircuitBlueprint;
 import com.ehren.createcircuitboard.circuit.CircuitBoardBlockEntity;
 import com.ehren.createcircuitboard.circuit.CircuitNodeKind;
 import com.ehren.createcircuitboard.circuit.network.AddNodePayload;
@@ -92,6 +93,7 @@ public class CircuitBoardScreen extends Screen {
     private static final int KIND_BUTTON_HEIGHT = 20;
     private static final int KIND_OPTION_HEIGHT = 18;
     private static final int KIND_DROPDOWN_MAX_VISIBLE = 10;
+    private static final int FILE_BUTTON_WIDTH = 60;
 
     /** Index of hotbar slot currently being dragged, or -1 if none. */
     private int draggingHotbarSlot = -1;
@@ -118,8 +120,42 @@ public class CircuitBoardScreen extends Screen {
         }
     }
 
-    private boolean hasUnlimitedNodes() {
+    /** Whether the board has the creative upgrade, so a loaded circuit can be any size. */
+    public boolean hasUnlimitedNodes() {
         return nodeCapacity == CircuitBoardBlockEntity.UNLIMITED_NODES;
+    }
+
+    public int getNodeCount() {
+        return nodes.size();
+    }
+
+    public int getNodeCapacity() {
+        return nodeCapacity;
+    }
+
+    /**
+     * Snapshot of the board's current layout for writing to a saved-circuit file. Wires are
+     * rewritten to reference node <em>indices</em> instead of ids, so the file never carries ids
+     * that could clash with the board it is later loaded onto.
+     */
+    public CircuitBlueprint captureBlueprint() {
+        List<CircuitBlueprint.Node> blueprintNodes = new ArrayList<>(nodes.size());
+        Map<Integer, Integer> indexByNodeId = new HashMap<>();
+        for (CircuitSyncPayload.NodeData node : nodes) {
+            indexByNodeId.put(node.id(), blueprintNodes.size());
+            blueprintNodes.add(new CircuitBlueprint.Node(node.gridX(), node.gridY(), node.kind(),
+                    node.configValue(), node.label(),
+                    new CircuitBlueprint.Frequencies(node.freqFirst(), node.freqLast())));
+        }
+        List<CircuitBlueprint.Wire> blueprintWires = new ArrayList<>(wires.size());
+        for (CircuitSyncPayload.WireData wire : wires) {
+            Integer from = indexByNodeId.get(wire.fromNodeId());
+            Integer to = indexByNodeId.get(wire.toNodeId());
+            if (from != null && to != null) {
+                blueprintWires.add(new CircuitBlueprint.Wire(from, to));
+            }
+        }
+        return new CircuitBlueprint(blueprintNodes, blueprintWires);
     }
 
     private boolean isAtNodeLimit() {
@@ -164,6 +200,22 @@ public class CircuitBoardScreen extends Screen {
             button.setMessage(flowToggleLabel());
         }).bounds(290, 10, 140, 20).build();
         addRenderableWidget(flowButton);
+
+        // Bottom left, mirroring the node counter in the bottom right. The top row is already full,
+        // and this corner stays clear of the centred hotbar at any reasonable window size.
+        int fileButtonY = height - HOTBAR_SLOT_SIZE - HOTBAR_Y_MARGIN;
+        addRenderableWidget(Button.builder(Component.translatable("gui.createcircuitboard.circuit_board.save"),
+                        button -> openFileScreen(CircuitFileScreen.Mode.SAVE))
+                .bounds(10, fileButtonY, FILE_BUTTON_WIDTH, HOTBAR_SLOT_SIZE).build());
+        addRenderableWidget(Button.builder(Component.translatable("gui.createcircuitboard.circuit_board.load"),
+                        button -> openFileScreen(CircuitFileScreen.Mode.LOAD))
+                .bounds(10 + FILE_BUTTON_WIDTH + 6, fileButtonY, FILE_BUTTON_WIDTH, HOTBAR_SLOT_SIZE).build());
+    }
+
+    private void openFileScreen(CircuitFileScreen.Mode mode) {
+        if (minecraft != null) {
+            minecraft.setScreen(new CircuitFileScreen(this, mode));
+        }
     }
 
     private Component flowToggleLabel() {
@@ -840,15 +892,18 @@ public class CircuitBoardScreen extends Screen {
             return true;
         }
 
+        // Widgets get first refusal, ahead of the hotbar: the Save/Load buttons sit on the hotbar's
+        // row, and at a small window size the centred hotbar can reach across them.
+        if (super.mouseClicked(mouseX, mouseY, button)) {
+            return true;
+        }
+
         int hotbarSlot = hotbarSlotAt(mouseX, mouseY);
         if (hotbarSlot >= 0 && button == 0) {
             draggingHotbarSlot = hotbarSlot;
             return true;
         }
 
-        if (super.mouseClicked(mouseX, mouseY, button)) {
-            return true;
-        }
         if (mouseY < 34) {
             return false;
         }

@@ -80,6 +80,23 @@ public enum CircuitNodeKind {
         };
     }
 
+    /**
+     * Forces a config value into the range this kind accepts. Non-configurable kinds always
+     * collapse to their default, so a value can never linger on a node that ignores it.
+     */
+    public int clampConfigValue(int value) {
+        if (!isConfigurable()) {
+            return defaultConfigValue();
+        }
+        return switch (this) {
+            case CONSTANT_GATE, THRESHOLD_GATE -> Math.max(0, Math.min(15, value));
+            case SEQUENCER_GATE -> Math.max(2, Math.min(8, value));
+            case RAMP_GATE -> Math.max(1, value);
+            case DRIVE_BY_SABLE -> Math.max(1, Math.min(100, value));
+            default -> Math.max(0, value);
+        };
+    }
+
     public boolean isAvailable() {
         return this != DRIVE_BY_SABLE
                 || com.ehren.createcircuitboard.compat.DriveBySableCompat.isLoaded();

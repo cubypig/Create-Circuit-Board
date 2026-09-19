@@ -33,6 +33,7 @@ public final class CircuitBoardNetworking {
         registrar.playToServer(SetNodeConfigValuePayload.TYPE, SetNodeConfigValuePayload.CODEC, CircuitBoardNetworking::handleSetNodeConfigValue);
         registrar.playToServer(SetNodeLabelPayload.TYPE, SetNodeLabelPayload.CODEC, CircuitBoardNetworking::handleSetNodeLabel);
         registrar.playToServer(SetWirePayload.TYPE, SetWirePayload.CODEC, CircuitBoardNetworking::handleSetWire);
+        registrar.playToServer(LoadCircuitPayload.TYPE, LoadCircuitPayload.CODEC, CircuitBoardNetworking::handleLoadCircuit);
 
         registrar.playToClient(OpenCircuitScreenPayload.TYPE, OpenCircuitScreenPayload.CODEC,
                 (payload, context) -> context.enqueueWork(() ->
@@ -74,8 +75,29 @@ public final class CircuitBoardNetworking {
                 new net.minecraft.world.level.ChunkPos(board.getBlockPos()), CircuitSyncPayload.of(board));
     }
 
-    private static void handleAddNode(AddNodePayload payload, net.neoforged.neoforge.network.handling.IPayloadContext context) {
+    /**
+     * Replaces a board's circuit with a blueprint the client loaded from disk. The client refuses
+     * over-sized circuits up front for immediate feedback, but the capacity check is re-run here
+     * (inside {@link CircuitBoardBlockEntity#applyBlueprint}) because the client is not trusted and
+     * the board's capacity may have changed since the screen last synced.
+     */
+    private static void handleLoadCircuit(LoadCircuitPayload payload, net.neoforged.neoforge.network.handling.IPayloadContext context) {
         context.enqueueWork(() -> {
+            ServerPlayer player = (ServerPlayer) context.player();
+            CircuitBoardBlockEntity board = resolveBoard(player, payload.boardPos());
+            if (board == null) {
+                return;
+            }
+            if (!board.applyBlueprint(payload.blueprint())) {
+                player.displayClientMessage(
+                        net.minecraft.network.chat.Component.translatable("gui.createcircuitboard.circuit_board.load_too_large"), true);
+                return;
+            }
+            syncAndBroadcast(board);
+        });
+    }
+
+    private static void handleAddNode(AddNodePayload payload, net.neoforged.neoforge.network.handling.IPayloadContext context) {        context.enqueueWork(() -> {
             ServerPlayer player = (ServerPlayer) context.player();
             CircuitBoardBlockEntity board = resolveBoard(player, payload.boardPos());
             if (board == null) {
