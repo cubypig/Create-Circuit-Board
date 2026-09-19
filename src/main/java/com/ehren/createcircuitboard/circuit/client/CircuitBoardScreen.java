@@ -346,24 +346,15 @@ public class CircuitBoardScreen extends Screen {
         super.render(graphics, mouseX, mouseY, partialTick);
         drawNodeCounter(graphics);
 
-        // Skip the basic-controls hint entirely while the dropdown is open: it sits in the exact
-        // same screen region as the dropdown panel, and relying on draw order to hide it behind
-        // the panel has proven fragile (GuiGraphics batches fills/text independently and can
-        // resolve them out of submission order). Simplest reliable fix: don't draw both at once.
-        if (!kindDropdownOpen) {
-            if (wireStartNodeId != null) {
-                drawFittedString(graphics, Component.translatable("gui.createcircuitboard.circuit_board.wiring_hint"), 10, 36, 0xFFFFFF);
-            } else {
-                drawFittedString(graphics, Component.translatable("gui.createcircuitboard.circuit_board.place_hint"), 10, 36, 0xAAAAAA);
-            }
-            // Force already-queued text to actually draw now, so it renders behind (not on top of)
-            // anything filled afterward (GuiGraphics batches text separately and flushes it out of call order).
-            graphics.flush();
-        }
-
-        if (kindDropdownOpen) {
-            drawKindDropdown(graphics, mouseX, mouseY);
-            graphics.flush();
+        // The hint shares screen space with the dropdown panel, so it is drawn first and simply
+        // covered by the panel when that is open. This used to be skipped entirely while the
+        // dropdown was open, back when node labels were punching through the UI and the cause was
+        // misread as unreliable draw order; with the depth buffer cleared above, drawing order
+        // alone decides what is on top and the hint is reliably hidden behind the panel.
+        if (wireStartNodeId != null) {
+            drawFittedString(graphics, Component.translatable("gui.createcircuitboard.circuit_board.wiring_hint"), 10, 36, 0xFFFFFF);
+        } else {
+            drawFittedString(graphics, Component.translatable("gui.createcircuitboard.circuit_board.place_hint"), 10, 36, 0xAAAAAA);
         }
 
         drawHotbar(graphics, mouseX, mouseY);
@@ -380,6 +371,14 @@ public class CircuitBoardScreen extends Screen {
             if (!dragged.isEmpty()) {
                 graphics.renderItem(dragged, mouseX - 8, mouseY - 8);
             }
+        }
+
+        // Drawn last so it sits above everything, including the hotbar: at a small window size the
+        // panel can reach down into the hotbar row, and hotbar items render at z+150, so they would
+        // otherwise punch through it. Safe to draw after the drag preview because the two can never
+        // be active at once - any click while the dropdown is open closes it.
+        if (kindDropdownOpen) {
+            drawKindDropdown(graphics, mouseX, mouseY);
         }
     }
 
