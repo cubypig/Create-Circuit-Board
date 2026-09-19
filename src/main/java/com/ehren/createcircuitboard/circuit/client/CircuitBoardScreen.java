@@ -18,6 +18,7 @@ import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.renderer.RenderType;
+import net.minecraft.Util;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.entity.player.Inventory;
@@ -313,8 +314,9 @@ public class CircuitBoardScreen extends Screen {
     public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
         graphics.fill(0, 0, width, height, 0xEE151515);
         drawGridLines(graphics);
-        drawWires(graphics, mouseX, mouseY, partialTick);
-        drawWirePreview(graphics, mouseX, mouseY, partialTick);
+        flowPhase = computeFlowPhase();
+        drawWires(graphics, mouseX, mouseY);
+        drawWirePreview(graphics, mouseX, mouseY);
         drawNodes(graphics, mouseX, mouseY);
         super.render(graphics, mouseX, mouseY, partialTick);
         drawNodeCounter(graphics);
@@ -396,9 +398,30 @@ public class CircuitBoardScreen extends Screen {
 
     /** Ticks (at 20/s) for one glow pulse to travel the full length of a wire. */
     private static final float GLOW_PERIOD_TICKS = 30f;
+    private static final float GLOW_PERIOD_MILLIS = GLOW_PERIOD_TICKS * 50f;
 
-    private void drawWires(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
-        float animTime = currentAnimTime(partialTick);
+    /**
+     * How far along the wire the flow pulse currently sits, in [0, 1). Sampled once per frame so
+     * every wire in a frame animates from the same instant.
+     */
+    private float flowPhase;
+
+    /**
+     * Drives the flow pulse from a monotonic wall clock rather than the game clock.
+     *
+     * The float a screen receives as "partialTick" is {@code DeltaTracker#getGameTimeDeltaTicks},
+     * i.e. the length of the last frame measured in ticks - not a 0..1 progress fraction between
+     * two ticks. Adding it to {@code level.getGameTime()} therefore does not interpolate anything:
+     * the animation only moves when the game time integer changes (20x a second) and the added
+     * frame delta just jitters it, which is what made the pulses stutter. Position is now a pure
+     * function of real time, so it is smooth at any frame rate, keeps moving while the game is
+     * paused, and costs one clock read per frame.
+     */
+    private static float computeFlowPhase() {
+        return (Util.getMillis() % (long) GLOW_PERIOD_MILLIS) / GLOW_PERIOD_MILLIS;
+    }
+
+    private void drawWires(GuiGraphics graphics, int mouseX, int mouseY) {
         CircuitSyncPayload.WireData hoveredWire = wireStartNodeId == null ? wireAt(mouseX, mouseY) : null;
         boolean hasVisibleWire = false;
         for (CircuitSyncPayload.WireData wire : wires) {
@@ -447,7 +470,7 @@ public class CircuitBoardScreen extends Screen {
                     int x2 = screenXForNode(to);
                     int y2 = screenYForNode(to);
                     if (lineIntersectsScreen(x1, y1, x2, y2)) {
-                        drawFlowGlow(graphics, buffer, x1, y1, x2, y2, animTime, 1.0f);
+                        drawFlowGlow(graphics, buffer, x1, y1, x2, y2, flowPhase, 1.0f);
                     }
                 }
             }
@@ -484,7 +507,7 @@ public class CircuitBoardScreen extends Screen {
     }
 
     /** Renders a preview of the wire that would be placed while wiring, from the start node to the cursor. */
-    private void drawWirePreview(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+    private void drawWirePreview(GuiGraphics graphics, int mouseX, int mouseY) {
         if (wireStartNodeId == null) {
             return;
         }
@@ -497,25 +520,19 @@ public class CircuitBoardScreen extends Screen {
         drawLine(graphics, x1, y1, mouseX, mouseY, 0x80AA3333);
         if (showWireFlow) {
             VertexConsumer buffer = graphics.bufferSource().getBuffer(RenderType.gui());
-            drawFlowGlow(graphics, buffer, x1, y1, mouseX, mouseY, currentAnimTime(partialTick), 0.6f);
+            drawFlowGlow(graphics, buffer, x1, y1, mouseX, mouseY, flowPhase, 0.6f);
         }
-    }
-
-    private float currentAnimTime(float partialTick) {
-        long gameTime = (minecraft != null && minecraft.level != null) ? minecraft.level.getGameTime() : 0L;
-        return gameTime + partialTick;
     }
 
     /** Draws a short subpixel segment along the wire, showing the direction current flows. */
     private void drawFlowGlow(GuiGraphics graphics, VertexConsumer buffer,
-                              int x1, int y1, int x2, int y2, float animTime, float alpha) {
+                              int x1, int y1, int x2, int y2, float phase, float alpha) {
         float dx = x2 - x1;
         float dy = y2 - y1;
         float length = (float) Math.hypot(dx, dy);
         if (length < 1.0f) {
             return;
         }
-        float phase = (animTime % GLOW_PERIOD_TICKS) / GLOW_PERIOD_TICKS;
         float centerX = x1 + dx * phase;
         float centerY = y1 + dy * phase;
         float alongX = dx / length * 3.5f;
