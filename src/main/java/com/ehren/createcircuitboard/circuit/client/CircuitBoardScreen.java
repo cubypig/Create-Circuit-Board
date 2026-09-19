@@ -46,10 +46,11 @@ public class CircuitBoardScreen extends Screen {
     private static final float MIN_ZOOM = 0.5f;
     private static final float MAX_ZOOM = 2.5f;
     private static final int HOTBAR_SLOT_SIZE = 20;
+    private static final int HOTBAR_SLOT_COUNT = 9;
     private static final int HOTBAR_Y_MARGIN = 8;
     /** Shown in the node counter when the board has the creative upgrade. */
     private static final String UNLIMITED_SYMBOL = "\u221E";
-    /** Vertical gap between the node counter and the hotbar below it. */
+    /** Clearance kept between the node counter and the hotbar. */
     private static final int NODE_COUNTER_GAP = 12;
 
     private final BlockPos boardPos;
@@ -131,10 +132,18 @@ public class CircuitBoardScreen extends Screen {
                 hasUnlimitedNodes() ? UNLIMITED_SYMBOL : String.valueOf(nodeCapacity));
         int color = isAtNodeLimit() ? 0xFF5555 : 0xFFFFFF;
 
-        // Bottom right, sitting just above the hotbar row. The hotbar is centred, so this corner
-        // stays clear of it at any window size or GUI scale.
-        int y = height - HOTBAR_SLOT_SIZE - HOTBAR_Y_MARGIN - NODE_COUNTER_GAP;
-        graphics.drawString(font, text, width - font.width(text) - 10, y, color);
+        int textX = width - font.width(text) - 10;
+        int hotbarTop = height - HOTBAR_SLOT_SIZE - HOTBAR_Y_MARGIN;
+
+        // Bottom right, on the hotbar row and centred against it. The hotbar is centred, so that
+        // corner is normally free - but at a narrow window (or a large GUI scale) the hotbar can
+        // reach far enough right to touch the counter, so drop back to sitting above the row
+        // rather than overlapping it.
+        int hotbarRight = width / 2 + (HOTBAR_SLOT_COUNT * HOTBAR_SLOT_SIZE) / 2;
+        int y = textX > hotbarRight + NODE_COUNTER_GAP
+                ? hotbarTop + (HOTBAR_SLOT_SIZE - font.lineHeight) / 2
+                : hotbarTop - NODE_COUNTER_GAP;
+        graphics.drawString(font, text, textX, y, color);
     }
 
     @Override
@@ -745,8 +754,7 @@ public class CircuitBoardScreen extends Screen {
         if (minecraft == null) {
             return -1;
         }
-        int slots = 9;
-        int totalWidth = slots * HOTBAR_SLOT_SIZE;
+        int totalWidth = HOTBAR_SLOT_COUNT * HOTBAR_SLOT_SIZE;
         int startX = width / 2 - totalWidth / 2;
         int y = height - HOTBAR_SLOT_SIZE - HOTBAR_Y_MARGIN;
         if (mouseY < y || mouseY > y + HOTBAR_SLOT_SIZE) {
@@ -763,12 +771,11 @@ public class CircuitBoardScreen extends Screen {
         if (minecraft == null || minecraft.player == null) {
             return;
         }
-        int slots = 9;
-        int totalWidth = slots * HOTBAR_SLOT_SIZE;
+        int totalWidth = HOTBAR_SLOT_COUNT * HOTBAR_SLOT_SIZE;
         int startX = width / 2 - totalWidth / 2;
         int y = height - HOTBAR_SLOT_SIZE - HOTBAR_Y_MARGIN;
         Inventory inventory = minecraft.player.getInventory();
-        for (int i = 0; i < slots; i++) {
+        for (int i = 0; i < HOTBAR_SLOT_COUNT; i++) {
             int x = startX + i * HOTBAR_SLOT_SIZE;
             graphics.fill(x, y, x + HOTBAR_SLOT_SIZE, y + HOTBAR_SLOT_SIZE, 0x80000000);
             graphics.renderOutline(x, y, HOTBAR_SLOT_SIZE, HOTBAR_SLOT_SIZE, 0xFF888888);
