@@ -346,11 +346,10 @@ public class CircuitBoardScreen extends Screen {
         super.render(graphics, mouseX, mouseY, partialTick);
         drawNodeCounter(graphics);
 
-        // The hint shares screen space with the dropdown panel, so it is drawn first and simply
-        // covered by the panel when that is open. This used to be skipped entirely while the
-        // dropdown was open, back when node labels were punching through the UI and the cause was
-        // misread as unreliable draw order; with the depth buffer cleared above, drawing order
-        // alone decides what is on top and the hint is reliably hidden behind the panel.
+        // The hint shares screen space with the dropdown panel, so it is drawn first and covered by
+        // the panel when that is open (see the depth clear before the dropdown below, which is what
+        // makes that reliable). This used to be skipped entirely while the dropdown was open, back
+        // when the overlap was misread as unreliable draw order rather than a depth-test problem.
         if (wireStartNodeId != null) {
             drawFittedString(graphics, Component.translatable("gui.createcircuitboard.circuit_board.wiring_hint"), 10, 36, 0xFFFFFF);
         } else {
@@ -378,6 +377,14 @@ public class CircuitBoardScreen extends Screen {
         // otherwise punch through it. Safe to draw after the drag preview because the two can never
         // be active at once - any click while the dropdown is open closes it.
         if (kindDropdownOpen) {
+            // Clear depth again for the same reason it is cleared above the node layer: drawing
+            // later is not enough on its own, because GUI draws are depth-tested with LEQUAL and
+            // text does not sit at exactly z=0 (Font offsets shadows by z+0.03 and effects by
+            // 0.01). The controls hint underneath therefore wrote a nearer depth than the panel
+            // background, which then failed the test and let the hint show through. Wiping depth
+            // first puts the whole dropdown, panel included, cleanly on top.
+            graphics.flush();
+            RenderSystem.clear(256, Minecraft.ON_OSX);
             drawKindDropdown(graphics, mouseX, mouseY);
         }
     }
