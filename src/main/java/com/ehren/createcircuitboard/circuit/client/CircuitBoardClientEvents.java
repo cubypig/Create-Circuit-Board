@@ -28,8 +28,6 @@ public final class CircuitBoardClientEvents {
 
     /** What vanilla uses to mean "leave this quad's colour alone". */
     private static final int NO_TINT = -1;
-    /** Tints the creative upgrade so it reads apart from the craftable one at a glance. */
-    private static final int CREATIVE_UPGRADE_TINT = 0xFF77FF;
 
     private CircuitBoardClientEvents() {
     }
@@ -61,16 +59,6 @@ public final class CircuitBoardClientEvents {
     @SubscribeEvent
     public static void onRegisterBlockColors(RegisterColorHandlersEvent.Block event) {
         event.register(CircuitBoardClientEvents::coverTint, ModBlocks.CIRCUIT_BOARD.get());
-    }
-
-    /**
-     * Both upgrades share the board texture, so the creative one is tinted to tell them apart
-     * without needing a second texture.
-     */
-    @SubscribeEvent
-    public static void onRegisterItemColors(RegisterColorHandlersEvent.Item event) {
-        event.register((stack, tintIndex) -> tintIndex == 0 ? CREATIVE_UPGRADE_TINT : NO_TINT,
-                ModBlocks.CREATIVE_CIRCUIT_EXTENSION.get());
     }
 
     private static int coverTint(BlockState state, @Nullable BlockAndTintGetter level,
