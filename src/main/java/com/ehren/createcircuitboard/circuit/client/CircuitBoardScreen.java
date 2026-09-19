@@ -327,6 +327,11 @@ public class CircuitBoardScreen extends Screen {
         drawWires(graphics, mouseX, mouseY);
         drawWirePreview(graphics, mouseX, mouseY);
         drawNodes(graphics, mouseX, mouseY);
+        // Resolve the node layer (including its labels) before anything on top of it is drawn.
+        // GuiGraphics batches fills, items and text separately and resolves them by render type
+        // rather than call order, so without this the node labels would paint over the buttons
+        // and the dropdown even though the nodes are drawn first.
+        graphics.flush();
         super.render(graphics, mouseX, mouseY, partialTick);
         drawNodeCounter(graphics);
 
