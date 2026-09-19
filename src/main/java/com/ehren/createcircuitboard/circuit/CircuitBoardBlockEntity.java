@@ -178,9 +178,12 @@ public final class CircuitBoardBlockEntity extends BlockEntity implements Partia
         return true;
     }
 
-    /** Places a new node at the given grid position; returns its assigned id, or -1 if the board is full. */
+    /**
+     * Places a new node at the given grid position; returns its assigned id, or -1 if the board is
+     * full or that cell is already taken.
+     */
     public int addNode(int gridX, int gridY, CircuitNodeKind kind) {
-        if (isAtNodeLimit()) {
+        if (isAtNodeLimit() || isOccupied(gridX, gridY, -1)) {
             return -1;
         }
         int id = nextNodeId.getAndIncrement();
@@ -209,11 +212,24 @@ public final class CircuitBoardBlockEntity extends BlockEntity implements Partia
         propagateSignals();
     }
 
+    /**
+     * Whether a node already sits on this grid cell, ignoring {@code exceptNodeId} (pass -1 to
+     * check against every node). Grid cells hold a single node, so both placing and moving are
+     * rejected when the target is taken.
+     */
+    private boolean isOccupied(int gridX, int gridY, int exceptNodeId) {
+        for (CircuitNode other : nodes.values()) {
+            if (other.getId() != exceptNodeId && other.getGridX() == gridX && other.getGridY() == gridY) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public void moveNode(int nodeId, int gridX, int gridY) {
         CircuitNode node = nodes.get(nodeId);
         if (node == null || node.getGridX() == gridX && node.getGridY() == gridY
-                || nodes.values().stream().anyMatch(other -> other.getId() != nodeId
-                && other.getGridX() == gridX && other.getGridY() == gridY)) {
+                || isOccupied(gridX, gridY, nodeId)) {
             return;
         }
         node.setGridPos(gridX, gridY);

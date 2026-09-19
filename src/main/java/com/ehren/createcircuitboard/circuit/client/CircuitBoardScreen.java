@@ -744,6 +744,16 @@ public class CircuitBoardScreen extends Screen {
         return null;
     }
 
+    /** Finds the node occupying a grid cell, or null if it is free. */
+    private CircuitSyncPayload.NodeData nodeAtGrid(int gridX, int gridY) {
+        for (CircuitSyncPayload.NodeData node : nodes) {
+            if (node.gridX() == gridX && node.gridY() == gridY) {
+                return node;
+            }
+        }
+        return null;
+    }
+
     /** Finds a node+slot pair whose frequency icon is under the given point, scanning all nodes (not just the one under the cursor). */
     private FreqHit freqHitAt(double mouseX, double mouseY) {
         int radius = Math.max(3, Math.round(NODE_RADIUS * zoom));
@@ -854,6 +864,13 @@ public class CircuitBoardScreen extends Screen {
                 }
                 int gridX = gridXForScreen(mouseX);
                 int gridY = gridYForScreen(mouseY);
+                // nodeAt() above is a pixel-radius hit test, but placement snaps to a grid cell, so
+                // a click can miss a node's icon while still landing in its cell. Without this the
+                // click read as empty space and stacked a second node on top of the first.
+                // The server rejects this too; checking here avoids a pointless round trip.
+                if (nodeAtGrid(gridX, gridY) != null) {
+                    return true;
+                }
                 PacketDistributor.sendToServer(new AddNodePayload(boardPos, gridX, gridY, placeKind.ordinal()));
             } else if (hasControlDown()) {
                 // Ctrl+click an existing node to rename it (cosmetic label shown above it).
