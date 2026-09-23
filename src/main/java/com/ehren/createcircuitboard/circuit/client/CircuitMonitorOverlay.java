@@ -228,7 +228,25 @@ public final class CircuitMonitorOverlay {
         return switch (kind) {
             case SEND -> "S";
             case RECEIVE -> "R";
-            default -> kind.name().replace("_GATE", "");
+            case AND_GATE -> "AND";
+            case OR_GATE -> "OR";
+            case NOT_GATE -> "NOT";
+            case XOR_GATE -> "XOR";
+            case ADD_GATE -> "ADD";
+            case SUB_GATE -> "SUB";
+            case CONSTANT_GATE -> "CONST";
+            case DELAY_GATE -> "DELAY";
+            case CLOCK_GATE -> "CLOCK";
+            case TOGGLE_GATE -> "TOGGLE";
+            case THRESHOLD_GATE -> "THRESH";
+            case MIN_GATE -> "MIN";
+            case MAX_GATE -> "MAX";
+            case AVERAGE_GATE -> "AVG";
+            case RAMP_GATE -> "RAMP";
+            case INVERT_GATE -> "INV";
+            case MEMORY_GATE -> "MEM";
+            case SEQUENCER_GATE -> "SEQ";
+            case DRIVE_BY_SABLE -> "DBS";
         };
     }
 }
