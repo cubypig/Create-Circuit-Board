@@ -13,6 +13,7 @@ import net.neoforged.neoforge.network.PacketDistributor;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /** Non-blocking top-right live view of a monitored circuit board. */
 public final class CircuitMonitorOverlay {
@@ -59,11 +60,21 @@ public final class CircuitMonitorOverlay {
     public static void tick() {
         Minecraft minecraft = Minecraft.getInstance();
         if (boardPos == null || minecraft.level == null || minecraft.player == null) {
+            if (minecraft.level != null && minecraft.player != null) {
+                Optional<BlockPos> linkedBoard = findLinkedBoard();
+                if (linkedBoard.isPresent()) {
+                    open(linkedBoard.get());
+                    PacketDistributor.sendToServer(new RequestCircuitMonitorSyncPayload(boardPos));
+                }
+            }
             return;
         }
         boolean linked = minecraft.player.getInventory().items.stream()
                 .anyMatch(stack -> CircuitMonitorItem.isLinkedTo(stack, boardPos))
                 || CircuitMonitorItem.isLinkedTo(minecraft.player.getOffhandItem(), boardPos);
+        if (linked) {
+            linkGraceTicks = 0;
+        }
         if (!linked && linkGraceTicks-- <= 0) {
             close();
             return;
@@ -71,6 +82,17 @@ public final class CircuitMonitorOverlay {
         if (++ticks % 5 == 0) {
             PacketDistributor.sendToServer(new RequestCircuitMonitorSyncPayload(boardPos));
         }
+    }
+
+    private static Optional<BlockPos> findLinkedBoard() {
+        Minecraft minecraft = Minecraft.getInstance();
+        for (var stack : minecraft.player.getInventory().items) {
+            Optional<BlockPos> linkedBoard = CircuitMonitorItem.linkedBoard(stack);
+            if (linkedBoard.isPresent()) {
+                return linkedBoard;
+            }
+        }
+        return CircuitMonitorItem.linkedBoard(minecraft.player.getOffhandItem());
     }
 
     public static void close() {
@@ -93,7 +115,7 @@ public final class CircuitMonitorOverlay {
         int panelHeight = panelHeight();
         int maxWidth = Math.max(1, panelWidth - 24);
         int maxHeight = Math.max(1, panelHeight - 52);
-        scale = Math.min(1.5f, Math.max(0.25f, Math.min(
+        scale = Math.min(1.5f, Math.max(0.1f, Math.min(
                 maxWidth / Math.max(1.0f, (maxX - minX + 2) * 24.0f),
                 maxHeight / Math.max(1.0f, (maxY - minY + 2) * 24.0f))));
     }
@@ -126,7 +148,7 @@ public final class CircuitMonitorOverlay {
             }
         }
         int radius = Math.max(3, Math.round(8 * scale));
-        float textScale = Math.min(1.0f, Math.max(0.5f, scale));
+        float textScale = Math.min(1.0f, Math.max(0.3f, scale));
         for (CircuitSyncPayload.NodeData node : nodes) {
             int nodeX = x(node, centerX);
             int nodeY = y(node, centerY);

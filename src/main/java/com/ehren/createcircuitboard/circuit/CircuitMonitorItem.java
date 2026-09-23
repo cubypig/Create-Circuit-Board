@@ -13,6 +13,7 @@ import net.minecraft.world.item.component.CustomData;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.nbt.CompoundTag;
 import java.util.List;
+import java.util.Optional;
 
 /** Opens a read-only live view of a circuit board. */
 public class CircuitMonitorItem extends Item {
@@ -66,5 +67,14 @@ public class CircuitMonitorItem extends Item {
         return isLinked(stack) && tag.getInt("CircuitBoardX") == pos.getX()
                 && tag.getInt("CircuitBoardY") == pos.getY()
                 && tag.getInt("CircuitBoardZ") == pos.getZ();
+    }
+
+    public static Optional<BlockPos> linkedBoard(ItemStack stack) {
+        if (!isLinked(stack)) {
+            return Optional.empty();
+        }
+        CompoundTag tag = stack.getOrDefault(DataComponents.CUSTOM_DATA, CustomData.EMPTY).copyTag();
+        return Optional.of(new BlockPos(tag.getInt("CircuitBoardX"), tag.getInt("CircuitBoardY"),
+                tag.getInt("CircuitBoardZ")));
     }
 }
