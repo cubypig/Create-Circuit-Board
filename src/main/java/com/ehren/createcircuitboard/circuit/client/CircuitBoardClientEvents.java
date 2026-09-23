@@ -20,6 +20,9 @@ import net.neoforged.neoforge.client.event.ModelEvent;
 import net.neoforged.neoforge.client.event.RegisterColorHandlersEvent;
 import net.neoforged.neoforge.client.event.RenderGuiEvent;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
+import net.neoforged.neoforge.client.event.InputEvent;
+import net.minecraft.world.phys.BlockHitResult;
+import org.lwjgl.glfw.GLFW;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.Map;
@@ -37,6 +40,22 @@ public final class CircuitBoardClientEvents {
     @SubscribeEvent
     public static void onClientTick(ClientTickEvent.Post event) {
         CircuitMonitorOverlay.tick();
+    }
+
+    @SubscribeEvent
+    public static void onMouseButton(InputEvent.MouseButton.Pre event) {
+        if (event.getAction() != GLFW.GLFW_PRESS || !Minecraft.getInstance().options.keyShift.isDown()
+                || (event.getButton() != GLFW.GLFW_MOUSE_BUTTON_LEFT
+                && event.getButton() != GLFW.GLFW_MOUSE_BUTTON_RIGHT)) {
+            return;
+        }
+        if (CircuitMonitorOverlay.isOpen()) {
+            if (!(Minecraft.getInstance().hitResult instanceof BlockHitResult hit)
+                    || !(Minecraft.getInstance().level.getBlockEntity(hit.getBlockPos())
+                    instanceof CircuitBoardBlockEntity)) {
+                CircuitMonitorOverlay.close();
+            }
+        }
     }
 
     @SubscribeEvent

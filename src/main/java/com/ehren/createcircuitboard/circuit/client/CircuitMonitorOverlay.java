@@ -1,6 +1,7 @@
 package com.ehren.createcircuitboard.circuit.client;
 
 import com.ehren.createcircuitboard.circuit.CircuitNodeKind;
+import com.ehren.createcircuitboard.circuit.CircuitMonitorItem;
 import com.ehren.createcircuitboard.circuit.network.CircuitSyncPayload;
 import com.ehren.createcircuitboard.circuit.network.RequestCircuitMonitorSyncPayload;
 import net.minecraft.client.Minecraft;
@@ -38,6 +39,10 @@ public final class CircuitMonitorOverlay {
         return boardPos != null && boardPos.equals(pos);
     }
 
+    public static boolean isOpen() {
+        return boardPos != null;
+    }
+
     public static void applySync(CircuitSyncPayload payload) {
         if (!accepts(payload.boardPos())) {
             return;
@@ -50,12 +55,27 @@ public final class CircuitMonitorOverlay {
     }
 
     public static void tick() {
-        if (boardPos == null || Minecraft.getInstance().level == null) {
+        Minecraft minecraft = Minecraft.getInstance();
+        if (boardPos == null || minecraft.level == null || minecraft.player == null) {
+            return;
+        }
+        boolean linked = minecraft.player.getInventory().items.stream()
+                .anyMatch(stack -> CircuitMonitorItem.isLinkedTo(stack, boardPos))
+                || CircuitMonitorItem.isLinkedTo(minecraft.player.getOffhandItem(), boardPos);
+        if (!linked) {
+            close();
             return;
         }
         if (++ticks % 5 == 0) {
             PacketDistributor.sendToServer(new RequestCircuitMonitorSyncPayload(boardPos));
         }
+    }
+
+    public static void close() {
+        boardPos = null;
+        nodes = List.of();
+        wires = List.of();
+        byId.clear();
     }
 
     private static void fitView() {
@@ -86,16 +106,14 @@ public final class CircuitMonitorOverlay {
         graphics.renderOutline(left, top, panelWidth, panelHeight, 0xFF777777);
         graphics.drawString(Minecraft.getInstance().font, Component.translatable(
                 "gui.createcircuitboard.circuit_monitor.title"), left + 8, top + 7, 0xFFFFFF);
-        graphics.drawString(Minecraft.getInstance().font, nodes.size() + " nodes",
-                left + 8, top + panelHeight - 14, 0xAAAAAA);
-
         int centerX = left + panelWidth / 2;
         int centerY = top + panelHeight / 2;
         for (CircuitSyncPayload.WireData wire : wires) {
             CircuitSyncPayload.NodeData from = byId.get(wire.fromNodeId());
             CircuitSyncPayload.NodeData to = byId.get(wire.toNodeId());
             if (from != null && to != null) {
-                drawLine(graphics, x(from, centerX), y(from, centerY), x(to, centerX), y(to, centerY), 0xFF777777);
+                int wireColor = from.signal() > 0 ? 0xFFFF3333 : 0xFF777777;
+                drawLine(graphics, x(from, centerX), y(from, centerY), x(to, centerX), y(to, centerY), wireColor);
             }
         }
         int radius = Math.max(3, Math.round(8 * scale));

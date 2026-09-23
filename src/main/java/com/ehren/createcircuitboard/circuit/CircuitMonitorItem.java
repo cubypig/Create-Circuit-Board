@@ -4,7 +4,15 @@ import com.ehren.createcircuitboard.circuit.network.CircuitBoardNetworking;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.TooltipFlag;
+import net.minecraft.network.chat.Component;
+import net.minecraft.ChatFormatting;
 import net.minecraft.world.item.context.UseOnContext;
+import net.minecraft.world.item.component.CustomData;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.nbt.CompoundTag;
+import java.util.List;
 
 /** Opens a read-only live view of a circuit board. */
 public class CircuitMonitorItem extends Item {
@@ -18,8 +26,40 @@ public class CircuitMonitorItem extends Item {
             return InteractionResult.PASS;
         }
         if (!context.getLevel().isClientSide && context.getPlayer() instanceof net.minecraft.server.level.ServerPlayer player) {
+            linkTo(context.getItemInHand(), context.getClickedPos());
             CircuitBoardNetworking.openMonitorScreen(player, context.getClickedPos());
         }
+
         return InteractionResult.sidedSuccess(context.getLevel().isClientSide);
+    }
+
+    public static void linkTo(ItemStack stack, BlockPos pos) {
+        CustomData.update(DataComponents.CUSTOM_DATA, stack, tag -> {
+            tag.putInt("CircuitBoardX", pos.getX());
+            tag.putInt("CircuitBoardY", pos.getY());
+            tag.putInt("CircuitBoardZ", pos.getZ());
+        });
+        stack.set(DataComponents.ENCHANTMENT_GLINT_OVERRIDE, true);
+    }
+
+    @Override
+    public void appendHoverText(ItemStack stack, TooltipContext context, List<Component> tooltip, TooltipFlag flag) {
+        if (isLinked(stack)) {
+            tooltip.add(Component.translatable("item.createcircuitboard.circuit_monitor.linked")
+                    .withStyle(ChatFormatting.GREEN));
+        }
+    }
+
+    public static boolean isLinked(ItemStack stack) {
+        return stack.getItem() instanceof CircuitMonitorItem
+                && stack.getOrDefault(DataComponents.CUSTOM_DATA, CustomData.EMPTY).copyTag()
+                .contains("CircuitBoardX");
+    }
+
+    public static boolean isLinkedTo(ItemStack stack, BlockPos pos) {
+        CompoundTag tag = stack.getOrDefault(DataComponents.CUSTOM_DATA, CustomData.EMPTY).copyTag();
+        return isLinked(stack) && tag.getInt("CircuitBoardX") == pos.getX()
+                && tag.getInt("CircuitBoardY") == pos.getY()
+                && tag.getInt("CircuitBoardZ") == pos.getZ();
     }
 }

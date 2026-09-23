@@ -7,6 +7,7 @@
   "item.createcircuitboard.circuit_extension": "Circuit Extension Upgrade",
   "item.createcircuitboard.creative_circuit_extension": "Creative Circuit Extension Upgrade",
   "item.createcircuitboard.circuit_monitor": "Circuit Monitor",
+  "item.createcircuitboard.circuit_monitor.linked": "Linked",
   "item.createcircuitboard.circuit_extension.tooltip": "Use on a Circuit Board to raise its node limit",
   "item.createcircuitboard.circuit_extension.tooltip_effect": "Grants %1$s more nodes",
   "item.createcircuitboard.creative_circuit_extension.tooltip_effect": "Removes the node limit entirely",

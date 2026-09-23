@@ -184,6 +184,7 @@ public class CircuitBoardBlock extends Block implements EntityBlock, IWrenchable
 
         if (stack.is(ModBlocks.CIRCUIT_MONITOR.get())) {
             if (!level.isClientSide && player instanceof net.minecraft.server.level.ServerPlayer serverPlayer) {
+                CircuitMonitorItem.linkTo(stack, pos);
                 com.ehren.createcircuitboard.circuit.network.CircuitBoardNetworking.openMonitorScreen(
                         serverPlayer, pos);
             }
