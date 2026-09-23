@@ -182,6 +182,14 @@ public class CircuitBoardBlock extends Block implements EntityBlock, IWrenchable
             return ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION;
         }
 
+        if (stack.is(ModBlocks.CIRCUIT_MONITOR.get())) {
+            if (!level.isClientSide && player instanceof net.minecraft.server.level.ServerPlayer serverPlayer) {
+                com.ehren.createcircuitboard.circuit.network.CircuitBoardNetworking.openMonitorScreen(
+                        serverPlayer, pos);
+            }
+            return ItemInteractionResult.sidedSuccess(level.isClientSide);
+        }
+
         // A covered board is opened up again with the wrench, which is handled by the wrench item
         // itself (see onWrenched), so this click must be allowed to fall through to it.
         if (board.isCovered() && stack.getItem() instanceof WrenchItem) {

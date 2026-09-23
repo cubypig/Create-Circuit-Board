@@ -18,16 +18,15 @@ public final class CircuitBoardClientHandler {
     }
 
     public static void openMonitor(BlockPos boardPos) {
-        Minecraft.getInstance().setScreen(new CircuitMonitorScreen(boardPos));
+        CircuitMonitorOverlay.open(boardPos);
     }
 
     public static void onSync(CircuitSyncPayload payload) {
         Minecraft minecraft = Minecraft.getInstance();
         if (minecraft.screen instanceof CircuitBoardScreen screen && screen.getBoardPos().equals(payload.boardPos())) {
             screen.applySync(payload);
-        } else if (minecraft.screen instanceof CircuitMonitorScreen screen
-                && screen.getBoardPos().equals(payload.boardPos())) {
-            screen.applySync(payload);
+        } else if (CircuitMonitorOverlay.accepts(payload.boardPos())) {
+            CircuitMonitorOverlay.applySync(payload);
         }
     }
 }

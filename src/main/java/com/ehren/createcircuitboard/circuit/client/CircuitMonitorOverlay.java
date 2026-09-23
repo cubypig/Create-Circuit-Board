@@ -1,0 +1,150 @@
+package com.ehren.createcircuitboard.circuit.client;
+
+import com.ehren.createcircuitboard.circuit.CircuitNodeKind;
+import com.ehren.createcircuitboard.circuit.network.CircuitSyncPayload;
+import com.ehren.createcircuitboard.circuit.network.RequestCircuitMonitorSyncPayload;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.core.BlockPos;
+import net.minecraft.network.chat.Component;
+import net.neoforged.neoforge.network.PacketDistributor;
+
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+/** Non-blocking top-right live view of a monitored circuit board. */
+public final class CircuitMonitorOverlay {
+    private static BlockPos boardPos;
+    private static List<CircuitSyncPayload.NodeData> nodes = List.of();
+    private static List<CircuitSyncPayload.WireData> wires = List.of();
+    private static final Map<Integer, CircuitSyncPayload.NodeData> byId = new HashMap<>();
+    private static int ticks;
+    private static float scale = 1.0f;
+    private static int minX, minY, maxX, maxY;
+
+    private CircuitMonitorOverlay() {
+    }
+
+    public static void open(BlockPos pos) {
+        boardPos = pos;
+        ticks = 0;
+        nodes = List.of();
+        wires = List.of();
+        byId.clear();
+    }
+
+    public static boolean accepts(BlockPos pos) {
+        return boardPos != null && boardPos.equals(pos);
+    }
+
+    public static void applySync(CircuitSyncPayload payload) {
+        if (!accepts(payload.boardPos())) {
+            return;
+        }
+        nodes = payload.nodes();
+        wires = payload.wires();
+        byId.clear();
+        nodes.forEach(node -> byId.put(node.id(), node));
+        fitView();
+    }
+
+    public static void tick() {
+        if (boardPos == null || Minecraft.getInstance().level == null) {
+            return;
+        }
+        if (++ticks % 5 == 0) {
+            PacketDistributor.sendToServer(new RequestCircuitMonitorSyncPayload(boardPos));
+        }
+    }
+
+    private static void fitView() {
+        if (nodes.isEmpty()) {
+            scale = 1.0f;
+            return;
+        }
+        minX = nodes.stream().mapToInt(CircuitSyncPayload.NodeData::gridX).min().orElse(0);
+        minY = nodes.stream().mapToInt(CircuitSyncPayload.NodeData::gridY).min().orElse(0);
+        maxX = nodes.stream().mapToInt(CircuitSyncPayload.NodeData::gridX).max().orElse(minX);
+        maxY = nodes.stream().mapToInt(CircuitSyncPayload.NodeData::gridY).max().orElse(minY);
+        int maxWidth = Math.max(1, Minecraft.getInstance().getWindow().getGuiScaledWidth() / 3 - 24);
+        int maxHeight = Math.max(1, Minecraft.getInstance().getWindow().getGuiScaledHeight() / 2 - 54);
+        scale = Math.min(1.5f, Math.max(0.25f, Math.min(
+                maxWidth / Math.max(1.0f, (maxX - minX + 2) * 24.0f),
+                maxHeight / Math.max(1.0f, (maxY - minY + 2) * 24.0f))));
+    }
+
+    public static void render(GuiGraphics graphics) {
+        if (boardPos == null) {
+            return;
+        }
+        int panelWidth = Math.min(260, Minecraft.getInstance().getWindow().getGuiScaledWidth() / 3);
+        int panelHeight = Math.min(220, Minecraft.getInstance().getWindow().getGuiScaledHeight() / 2);
+        int left = Minecraft.getInstance().getWindow().getGuiScaledWidth() - panelWidth - 8;
+        int top = 8;
+        graphics.fill(left, top, left + panelWidth, top + panelHeight, 0xCC151515);
+        graphics.renderOutline(left, top, panelWidth, panelHeight, 0xFF777777);
+        graphics.drawString(Minecraft.getInstance().font, Component.translatable(
+                "gui.createcircuitboard.circuit_monitor.title"), left + 8, top + 7, 0xFFFFFF);
+        graphics.drawString(Minecraft.getInstance().font, nodes.size() + " nodes",
+                left + 8, top + panelHeight - 14, 0xAAAAAA);
+
+        int centerX = left + panelWidth / 2;
+        int centerY = top + panelHeight / 2;
+        for (CircuitSyncPayload.WireData wire : wires) {
+            CircuitSyncPayload.NodeData from = byId.get(wire.fromNodeId());
+            CircuitSyncPayload.NodeData to = byId.get(wire.toNodeId());
+            if (from != null && to != null) {
+                drawLine(graphics, x(from, centerX), y(from, centerY), x(to, centerX), y(to, centerY), 0xFF777777);
+            }
+        }
+        int radius = Math.max(3, Math.round(8 * scale));
+        for (CircuitSyncPayload.NodeData node : nodes) {
+            int nodeX = x(node, centerX);
+            int nodeY = y(node, centerY);
+            graphics.fill(nodeX - radius, nodeY - radius, nodeX + radius, nodeY + radius,
+                    node.signal() > 0 ? 0xFF55DD55 : colorForKind(node.kindEnum()));
+            graphics.renderOutline(nodeX - radius, nodeY - radius, radius * 2, radius * 2, 0xFF000000);
+            graphics.drawCenteredString(Minecraft.getInstance().font, labelForKind(node.kindEnum()),
+                    nodeX, nodeY - radius - 10, 0xFFFFFF);
+            if (node.signal() > 0) {
+                graphics.drawCenteredString(Minecraft.getInstance().font, String.valueOf(node.signal()),
+                        nodeX, nodeY + radius + 2, 0xFFFFFF);
+            }
+        }
+    }
+
+    private static int x(CircuitSyncPayload.NodeData node, int center) {
+        return Math.round(center + (node.gridX() - (minX + maxX) / 2.0f) * 24.0f * scale);
+    }
+
+    private static int y(CircuitSyncPayload.NodeData node, int center) {
+        return Math.round(center + (node.gridY() - (minY + maxY) / 2.0f) * 24.0f * scale);
+    }
+
+    private static void drawLine(GuiGraphics graphics, int x1, int y1, int x2, int y2, int color) {
+        int steps = Math.max(Math.abs(x2 - x1), Math.abs(y2 - y1));
+        for (int i = 0; i <= steps; i++) {
+            float t = steps == 0 ? 0 : (float) i / steps;
+            int x = Math.round(x1 + (x2 - x1) * t);
+            int y = Math.round(y1 + (y2 - y1) * t);
+            graphics.fill(x, y, x + 2, y + 2, color);
+        }
+    }
+
+    private static int colorForKind(CircuitNodeKind kind) {
+        return switch (kind) {
+            case SEND -> 0xFFCC5555;
+            case RECEIVE -> 0xFF5555CC;
+            default -> 0xFFAA8844;
+        };
+    }
+
+    private static String labelForKind(CircuitNodeKind kind) {
+        return switch (kind) {
+            case SEND -> "S";
+            case RECEIVE -> "R";
+            default -> kind.name().replace("_GATE", "");
+        };
+    }
+}
