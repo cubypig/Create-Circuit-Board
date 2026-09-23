@@ -34,10 +34,15 @@ public final class CircuitBoardNetworking {
         registrar.playToServer(SetNodeLabelPayload.TYPE, SetNodeLabelPayload.CODEC, CircuitBoardNetworking::handleSetNodeLabel);
         registrar.playToServer(SetWirePayload.TYPE, SetWirePayload.CODEC, CircuitBoardNetworking::handleSetWire);
         registrar.playToServer(LoadCircuitPayload.TYPE, LoadCircuitPayload.CODEC, CircuitBoardNetworking::handleLoadCircuit);
+        registrar.playToServer(RequestCircuitMonitorSyncPayload.TYPE, RequestCircuitMonitorSyncPayload.CODEC,
+                CircuitBoardNetworking::handleMonitorSync);
 
         registrar.playToClient(OpenCircuitScreenPayload.TYPE, OpenCircuitScreenPayload.CODEC,
                 (payload, context) -> context.enqueueWork(() ->
                         com.ehren.createcircuitboard.circuit.client.CircuitBoardClientHandler.openScreen(payload.boardPos())));
+        registrar.playToClient(OpenCircuitMonitorPayload.TYPE, OpenCircuitMonitorPayload.CODEC,
+                (payload, context) -> context.enqueueWork(() ->
+                        com.ehren.createcircuitboard.circuit.client.CircuitBoardClientHandler.openMonitor(payload.boardPos())));
         registrar.playToClient(CircuitSyncPayload.TYPE, CircuitSyncPayload.CODEC,
                 (payload, context) -> context.enqueueWork(() ->
                         com.ehren.createcircuitboard.circuit.client.CircuitBoardClientHandler.onSync(payload)));
@@ -46,6 +51,37 @@ public final class CircuitBoardNetworking {
     public static void openScreen(ServerPlayer player, CircuitBoardBlockEntity board) {
         PacketDistributor.sendToPlayer(player, new OpenCircuitScreenPayload(board.getBlockPos()));
         PacketDistributor.sendToPlayer(player, CircuitSyncPayload.of(board));
+    }
+
+    public static void openMonitorScreen(ServerPlayer player, BlockPos boardPos) {
+        if (resolveMonitorBoard(player, boardPos) instanceof CircuitBoardBlockEntity board) {
+            PacketDistributor.sendToPlayer(player, new OpenCircuitMonitorPayload(boardPos));
+            PacketDistributor.sendToPlayer(player, CircuitSyncPayload.of(board));
+        }
+    }
+
+    private static void handleMonitorSync(RequestCircuitMonitorSyncPayload payload,
+                                          net.neoforged.neoforge.network.handling.IPayloadContext context) {
+        context.enqueueWork(() -> {
+            ServerPlayer player = (ServerPlayer) context.player();
+            if (resolveMonitorBoard(player, payload.boardPos()) instanceof CircuitBoardBlockEntity board) {
+                PacketDistributor.sendToPlayer(player, CircuitSyncPayload.of(board));
+            }
+        });
+    }
+
+    /**
+     * Monitor refreshes deliberately do not use the normal player-distance check. Sable sublevels
+     * can report their board coordinates in a different space from the player, even while the
+     * player is interacting with the board. The monitor is read-only, so the relaxed lookup cannot
+     * mutate a board or bypass any editing permission.
+     */
+    private static CircuitBoardBlockEntity resolveMonitorBoard(ServerPlayer player, BlockPos boardPos) {
+        Level level = player.level();
+        if (!level.isLoaded(boardPos)) {
+            return null;
+        }
+        return level.getBlockEntity(boardPos) instanceof CircuitBoardBlockEntity board ? board : null;
     }
 
     private static CircuitBoardBlockEntity resolveBoard(ServerPlayer player, BlockPos boardPos) {

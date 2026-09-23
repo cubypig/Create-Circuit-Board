@@ -92,6 +92,8 @@ public class CircuitBoardScreen extends Screen {
     private CircuitBlueprint copiedSelection;
     private final java.util.Set<String> pendingPastedCells = new java.util.HashSet<>();
     private boolean deleteArmed;
+    private Component statusMessage;
+    private int statusMessageTicks;
 
     /** First node clicked while wiring (right-click and drag to another node to connect). */
     private Integer wireStartNodeId;
@@ -416,6 +418,9 @@ public class CircuitBoardScreen extends Screen {
 
     @Override
     public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+        if (statusMessageTicks > 0) {
+            statusMessageTicks--;
+        }
         graphics.fill(0, 0, width, height, 0xEE151515);
         drawGridLines(graphics);
         flowPhase = computeFlowPhase();
@@ -462,6 +467,9 @@ public class CircuitBoardScreen extends Screen {
                     : "Press X twice to delete " + selectedNodeIds.size() + " selected";
             drawFittedString(graphics, Component.literal(deleteHint
                     + " | Ctrl+C: copy | Ctrl+V: paste"), 10, 50, 0xAAAAAA);
+        }
+        if (statusMessage != null && statusMessageTicks > 0) {
+            drawFittedString(graphics, statusMessage, 10, 64, 0xFFFF5555);
         }
 
         drawHotbar(graphics, mouseX, mouseY);
@@ -1271,6 +1279,11 @@ public class CircuitBoardScreen extends Screen {
         List<CircuitBlueprint.Wire> mergedWires = new ArrayList<>(current.wires());
         for (CircuitBlueprint.Wire wire : copiedSelection.wires()) {
             mergedWires.add(new CircuitBlueprint.Wire(wire.fromIndex() + nodeOffset, wire.toIndex() + nodeOffset));
+        }
+        if (!hasUnlimitedNodes() && mergedNodes.size() > nodeCapacity) {
+            statusMessage = Component.translatable("gui.createcircuitboard.circuit_board.load_too_large");
+            statusMessageTicks = 100;
+            return;
         }
         PacketDistributor.sendToServer(new LoadCircuitPayload(boardPos,
                 new CircuitBlueprint(mergedNodes, mergedWires)));

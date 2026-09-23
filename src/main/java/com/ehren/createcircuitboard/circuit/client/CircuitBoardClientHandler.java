@@ -17,9 +17,16 @@ public final class CircuitBoardClientHandler {
         minecraft.setScreen(new CircuitBoardScreen(boardPos));
     }
 
+    public static void openMonitor(BlockPos boardPos) {
+        Minecraft.getInstance().setScreen(new CircuitMonitorScreen(boardPos));
+    }
+
     public static void onSync(CircuitSyncPayload payload) {
         Minecraft minecraft = Minecraft.getInstance();
         if (minecraft.screen instanceof CircuitBoardScreen screen && screen.getBoardPos().equals(payload.boardPos())) {
+            screen.applySync(payload);
+        } else if (minecraft.screen instanceof CircuitMonitorScreen screen
+                && screen.getBoardPos().equals(payload.boardPos())) {
             screen.applySync(payload);
         }
     }

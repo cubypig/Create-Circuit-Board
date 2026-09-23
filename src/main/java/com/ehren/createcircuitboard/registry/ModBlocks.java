@@ -4,6 +4,7 @@ import com.ehren.createcircuitboard.CreateCircuitBoardMod;
 import com.ehren.createcircuitboard.circuit.CircuitBoardBlock;
 import com.ehren.createcircuitboard.circuit.CircuitCoverItem;
 import com.ehren.createcircuitboard.circuit.CircuitExtensionItem;
+import com.ehren.createcircuitboard.circuit.CircuitMonitorItem;
 import com.ehren.createcircuitboard.compat.DriveBySableCompat;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.SoundType;
@@ -43,6 +44,9 @@ public final class ModBlocks {
     /** Creative-only: removes a board's node limit entirely. Has no recipe. */
     public static final DeferredItem<Item> CREATIVE_CIRCUIT_EXTENSION = ITEMS.register("creative_circuit_extension",
             () -> new CircuitExtensionItem(new Item.Properties().rarity(Rarity.EPIC), true));
+
+    public static final DeferredItem<Item> CIRCUIT_MONITOR = ITEMS.register("circuit_monitor",
+            () -> new CircuitMonitorItem(new Item.Properties().stacksTo(1)));
 
     private ModBlocks() {
     }

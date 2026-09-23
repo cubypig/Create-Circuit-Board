@@ -21,6 +21,7 @@ public final class ModCreativeTabs {
                         output.accept(ModBlocks.CIRCUIT_COVER.get());
                         output.accept(ModBlocks.CIRCUIT_EXTENSION.get());
                         output.accept(ModBlocks.CREATIVE_CIRCUIT_EXTENSION.get());
+                        output.accept(ModBlocks.CIRCUIT_MONITOR.get());
                     }).build());
 
     private ModCreativeTabs() {
