@@ -69,6 +69,13 @@ public final class CircuitMonitorOverlay {
             }
             return;
         }
+        boolean hasMonitorItem = minecraft.player.getInventory().items.stream()
+                .anyMatch(stack -> stack.getItem() instanceof CircuitMonitorItem)
+                || minecraft.player.getOffhandItem().getItem() instanceof CircuitMonitorItem;
+        if (!hasMonitorItem) {
+            close();
+            return;
+        }
         boolean linked = minecraft.player.getInventory().items.stream()
                 .anyMatch(stack -> CircuitMonitorItem.isLinkedTo(stack, boardPos))
                 || CircuitMonitorItem.isLinkedTo(minecraft.player.getOffhandItem(), boardPos);
