@@ -89,8 +89,10 @@ public final class CircuitMonitorOverlay {
         minY = nodes.stream().mapToInt(CircuitSyncPayload.NodeData::gridY).min().orElse(0);
         maxX = nodes.stream().mapToInt(CircuitSyncPayload.NodeData::gridX).max().orElse(minX);
         maxY = nodes.stream().mapToInt(CircuitSyncPayload.NodeData::gridY).max().orElse(minY);
-        int maxWidth = Math.max(1, Minecraft.getInstance().getWindow().getGuiScaledWidth() / 3 - 24);
-        int maxHeight = Math.max(1, Minecraft.getInstance().getWindow().getGuiScaledHeight() / 2 - 54);
+        int panelWidth = panelWidth();
+        int panelHeight = panelHeight();
+        int maxWidth = Math.max(1, panelWidth - 24);
+        int maxHeight = Math.max(1, panelHeight - 52);
         scale = Math.min(1.5f, Math.max(0.25f, Math.min(
                 maxWidth / Math.max(1.0f, (maxX - minX + 2) * 24.0f),
                 maxHeight / Math.max(1.0f, (maxY - minY + 2) * 24.0f))));
@@ -100,16 +102,21 @@ public final class CircuitMonitorOverlay {
         if (boardPos == null) {
             return;
         }
-        int panelWidth = Math.min(260, Minecraft.getInstance().getWindow().getGuiScaledWidth() / 3);
-        int panelHeight = Math.min(220, Minecraft.getInstance().getWindow().getGuiScaledHeight() / 2);
+        int panelWidth = panelWidth();
+        int panelHeight = panelHeight();
         int left = Minecraft.getInstance().getWindow().getGuiScaledWidth() - panelWidth - 8;
         int top = 8;
         graphics.fill(left, top, left + panelWidth, top + panelHeight, 0xCC151515);
         graphics.renderOutline(left, top, panelWidth, panelHeight, 0xFF777777);
+        // Keep the title in a dedicated header band; the graph is clipped below it.
         graphics.drawString(Minecraft.getInstance().font, Component.translatable(
                 "gui.createcircuitboard.circuit_monitor.title"), left + 8, top + 7, 0xFFFFFF);
+        graphics.fill(left + 1, top + 20, left + panelWidth - 1, top + 22, 0xAA000000);
         int centerX = left + panelWidth / 2;
-        int centerY = top + panelHeight / 2;
+        int graphTop = top + 24;
+        int graphBottom = top + panelHeight - 8;
+        int centerY = graphTop + (graphBottom - graphTop) / 2;
+        graphics.enableScissor(left + 4, graphTop, left + panelWidth - 4, graphBottom);
         for (CircuitSyncPayload.WireData wire : wires) {
             CircuitSyncPayload.NodeData from = byId.get(wire.fromNodeId());
             CircuitSyncPayload.NodeData to = byId.get(wire.toNodeId());
@@ -132,6 +139,15 @@ public final class CircuitMonitorOverlay {
                         0xFFFFFF, textScale);
             }
         }
+        graphics.disableScissor();
+    }
+
+    private static int panelWidth() {
+        return Math.min(260, Minecraft.getInstance().getWindow().getGuiScaledWidth() / 3);
+    }
+
+    private static int panelHeight() {
+        return Math.min(220, Minecraft.getInstance().getWindow().getGuiScaledHeight() / 2);
     }
 
     private static void drawScaledCentered(GuiGraphics graphics, String text, int centerX, int y, int color,
