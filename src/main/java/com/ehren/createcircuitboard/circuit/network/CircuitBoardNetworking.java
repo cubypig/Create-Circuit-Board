@@ -36,6 +36,8 @@ public final class CircuitBoardNetworking {
         registrar.playToServer(LoadCircuitPayload.TYPE, LoadCircuitPayload.CODEC, CircuitBoardNetworking::handleLoadCircuit);
         registrar.playToServer(RequestCircuitMonitorSyncPayload.TYPE, RequestCircuitMonitorSyncPayload.CODEC,
                 CircuitBoardNetworking::handleMonitorSync);
+        registrar.playToServer(ResetCircuitMonitorPayload.TYPE, ResetCircuitMonitorPayload.CODEC,
+                CircuitBoardNetworking::handleResetMonitor);
 
         registrar.playToClient(OpenCircuitScreenPayload.TYPE, OpenCircuitScreenPayload.CODEC,
                 (payload, context) -> context.enqueueWork(() ->
@@ -66,6 +68,19 @@ public final class CircuitBoardNetworking {
             ServerPlayer player = (ServerPlayer) context.player();
             if (resolveMonitorBoard(player, payload.boardPos()) instanceof CircuitBoardBlockEntity board) {
                 PacketDistributor.sendToPlayer(player, CircuitSyncPayload.of(board));
+            }
+        });
+    }
+
+    private static void handleResetMonitor(ResetCircuitMonitorPayload payload,
+                                           net.neoforged.neoforge.network.handling.IPayloadContext context) {
+        context.enqueueWork(() -> {
+            ServerPlayer player = (ServerPlayer) context.player();
+            if (player.getMainHandItem().getItem() instanceof com.ehren.createcircuitboard.circuit.CircuitMonitorItem) {
+                com.ehren.createcircuitboard.circuit.CircuitMonitorItem.reset(player.getMainHandItem());
+            }
+            if (player.getOffhandItem().getItem() instanceof com.ehren.createcircuitboard.circuit.CircuitMonitorItem) {
+                com.ehren.createcircuitboard.circuit.CircuitMonitorItem.reset(player.getOffhandItem());
             }
         });
     }

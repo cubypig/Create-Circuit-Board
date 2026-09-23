@@ -42,6 +42,11 @@ public class CircuitMonitorItem extends Item {
         stack.set(DataComponents.ENCHANTMENT_GLINT_OVERRIDE, true);
     }
 
+    public static void reset(ItemStack stack) {
+        stack.remove(DataComponents.CUSTOM_DATA);
+        stack.remove(DataComponents.ENCHANTMENT_GLINT_OVERRIDE);
+    }
+
     @Override
     public void appendHoverText(ItemStack stack, TooltipContext context, List<Component> tooltip, TooltipFlag flag) {
         if (isLinked(stack)) {

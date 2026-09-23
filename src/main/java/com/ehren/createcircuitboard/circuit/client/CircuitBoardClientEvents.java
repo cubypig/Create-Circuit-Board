@@ -23,6 +23,8 @@ import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.InputEvent;
 import net.minecraft.world.phys.BlockHitResult;
 import org.lwjgl.glfw.GLFW;
+import com.ehren.createcircuitboard.circuit.network.ResetCircuitMonitorPayload;
+import net.neoforged.neoforge.network.PacketDistributor;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.Map;
@@ -45,8 +47,7 @@ public final class CircuitBoardClientEvents {
     @SubscribeEvent
     public static void onMouseButton(InputEvent.MouseButton.Pre event) {
         if (event.getAction() != GLFW.GLFW_PRESS || !Minecraft.getInstance().options.keyShift.isDown()
-                || (event.getButton() != GLFW.GLFW_MOUSE_BUTTON_LEFT
-                && event.getButton() != GLFW.GLFW_MOUSE_BUTTON_RIGHT)) {
+                || event.getButton() != GLFW.GLFW_MOUSE_BUTTON_RIGHT) {
             return;
         }
         if (CircuitMonitorOverlay.isOpen()) {
@@ -54,6 +55,7 @@ public final class CircuitBoardClientEvents {
                     || !(Minecraft.getInstance().level.getBlockEntity(hit.getBlockPos())
                     instanceof CircuitBoardBlockEntity)) {
                 CircuitMonitorOverlay.close();
+                PacketDistributor.sendToServer(new ResetCircuitMonitorPayload());
             }
         }
     }
