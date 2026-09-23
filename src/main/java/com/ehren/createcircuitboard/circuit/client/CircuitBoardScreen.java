@@ -20,7 +20,6 @@ import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.client.gui.screens.ConfirmScreen;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.Util;
 import net.minecraft.core.BlockPos;
@@ -91,6 +90,8 @@ public class CircuitBoardScreen extends Screen {
     private int groupDragStartGridY;
     private final Map<Integer, int[]> groupDragOrigins = new HashMap<>();
     private CircuitBlueprint copiedSelection;
+    private final java.util.Set<String> pendingPastedCells = new java.util.HashSet<>();
+    private boolean deleteArmed;
 
     /** First node clicked while wiring (right-click and drag to another node to connect). */
     private Integer wireStartNodeId;
@@ -132,6 +133,15 @@ public class CircuitBoardScreen extends Screen {
             nodesById.put(node.id(), node);
         }
         selectedNodeIds.retainAll(nodesById.keySet());
+        if (!pendingPastedCells.isEmpty()) {
+            selectedNodeIds.clear();
+            for (CircuitSyncPayload.NodeData node : nodes) {
+                if (pendingPastedCells.contains(cellKey(node.gridX(), node.gridY()))) {
+                    selectedNodeIds.add(node.id());
+                }
+            }
+            pendingPastedCells.clear();
+        }
     }
 
     /** Whether the board has the creative upgrade, so a loaded circuit can be any size. */
@@ -364,13 +374,31 @@ public class CircuitBoardScreen extends Screen {
     }
 
     private int screenXForNode(CircuitSyncPayload.NodeData node) {
-        return screenXForGrid(movingNode && pendingNodeDragId != null && node.id() == pendingNodeDragId
-                ? movingNodeGridX : node.gridX());
+        int gridX = node.gridX();
+        if (movingNode && pendingNodeDragId != null) {
+            if (movingSelectedNodes && selectedNodeIds.contains(node.id())) {
+                gridX += movingNodeGridX - groupDragStartGridX;
+            } else if (node.id() == pendingNodeDragId) {
+                gridX = movingNodeGridX;
+            }
+        }
+        return screenXForGrid(gridX);
     }
 
     private int screenYForNode(CircuitSyncPayload.NodeData node) {
-        return screenYForGrid(movingNode && pendingNodeDragId != null && node.id() == pendingNodeDragId
-                ? movingNodeGridY : node.gridY());
+        int gridY = node.gridY();
+        if (movingNode && pendingNodeDragId != null) {
+            if (movingSelectedNodes && selectedNodeIds.contains(node.id())) {
+                gridY += movingNodeGridY - groupDragStartGridY;
+            } else if (node.id() == pendingNodeDragId) {
+                gridY = movingNodeGridY;
+            }
+        }
+        return screenYForGrid(gridY);
+    }
+
+    private static String cellKey(int gridX, int gridY) {
+        return gridX + ":" + gridY;
     }
 
     private int gridXForScreen(double screenX) {
@@ -430,8 +458,10 @@ public class CircuitBoardScreen extends Screen {
             drawFittedString(graphics, Component.translatable("gui.createcircuitboard.circuit_board.place_hint"), 10, 36, 0xAAAAAA);
         }
         if (!selectedNodeIds.isEmpty()) {
-            drawFittedString(graphics, Component.literal("X: delete " + selectedNodeIds.size()
-                    + " selected | Ctrl+C: copy | Ctrl+V: paste"), 10, 50, 0xAAAAAA);
+            String deleteHint = deleteArmed ? "Press X again to delete " + selectedNodeIds.size() + " selected"
+                    : "Press X twice to delete " + selectedNodeIds.size() + " selected";
+            drawFittedString(graphics, Component.literal(deleteHint
+                    + " | Ctrl+C: copy | Ctrl+V: paste"), 10, 50, 0xAAAAAA);
         }
 
         drawHotbar(graphics, mouseX, mouseY);
@@ -905,6 +935,7 @@ public class CircuitBoardScreen extends Screen {
 
     @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        deleteArmed = false;
         if (labelEditBox != null && !labelEditBox.isMouseOver(mouseX, mouseY)) {
             // Clicking anywhere outside the rename box confirms and closes it.
             closeLabelEditor(true);
@@ -1235,6 +1266,7 @@ public class CircuitBoardScreen extends Screen {
         for (CircuitBlueprint.Node node : copiedSelection.nodes()) {
             mergedNodes.add(new CircuitBlueprint.Node(node.gridX() + offsetX, node.gridY() + offsetY,
                     node.kind(), node.configValue(), node.label(), node.frequencies()));
+            pendingPastedCells.add(cellKey(node.gridX() + offsetX, node.gridY() + offsetY));
         }
         List<CircuitBlueprint.Wire> mergedWires = new ArrayList<>(current.wires());
         for (CircuitBlueprint.Wire wire : copiedSelection.wires()) {
@@ -1257,16 +1289,15 @@ public class CircuitBoardScreen extends Screen {
             }
         }
         if (keyCode == GLFW.GLFW_KEY_X && !selectedNodeIds.isEmpty()) {
-            minecraft.setScreen(new ConfirmScreen(confirmed -> {
-                if (confirmed) {
-                    for (Integer nodeId : new ArrayList<>(selectedNodeIds)) {
-                        PacketDistributor.sendToServer(new RemoveNodePayload(boardPos, nodeId));
-                    }
-                    selectedNodeIds.clear();
+            if (deleteArmed) {
+                for (Integer nodeId : new ArrayList<>(selectedNodeIds)) {
+                    PacketDistributor.sendToServer(new RemoveNodePayload(boardPos, nodeId));
                 }
-                minecraft.setScreen(this);
-            }, Component.literal("Delete selected nodes?"),
-                    Component.literal("This will remove " + selectedNodeIds.size() + " nodes and their wires.")));
+                selectedNodeIds.clear();
+                deleteArmed = false;
+            } else {
+                deleteArmed = true;
+            }
             return true;
         }
         if (hasControlDown() && keyCode == GLFW.GLFW_KEY_C && !selectedNodeIds.isEmpty()) {
@@ -1277,6 +1308,7 @@ public class CircuitBoardScreen extends Screen {
             pasteSelection();
             return true;
         }
+        deleteArmed = false;
         return super.keyPressed(keyCode, scanCode, modifiers);
     }
 
