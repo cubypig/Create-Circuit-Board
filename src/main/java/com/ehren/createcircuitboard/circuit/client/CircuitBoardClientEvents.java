@@ -54,7 +54,7 @@ public final class CircuitBoardClientEvents {
             if (!(Minecraft.getInstance().hitResult instanceof BlockHitResult hit)
                     || !(Minecraft.getInstance().level.getBlockEntity(hit.getBlockPos())
                     instanceof CircuitBoardBlockEntity)) {
-                CircuitMonitorOverlay.close();
+                CircuitMonitorOverlay.requestReset();
                 PacketDistributor.sendToServer(new ResetCircuitMonitorPayload());
             }
         }

@@ -23,6 +23,7 @@ public final class CircuitMonitorOverlay {
     private static final Map<Integer, CircuitSyncPayload.NodeData> byId = new HashMap<>();
     private static int ticks;
     private static int linkGraceTicks;
+    private static boolean resetRequested;
     private static float scale = 1.0f;
     private static int minX, minY, maxX, maxY;
 
@@ -33,6 +34,7 @@ public final class CircuitMonitorOverlay {
         boardPos = pos;
         ticks = 0;
         linkGraceTicks = 40;
+        resetRequested = false;
         nodes = List.of();
         wires = List.of();
         byId.clear();
@@ -92,6 +94,9 @@ public final class CircuitMonitorOverlay {
     }
 
     private static Optional<BlockPos> findLinkedBoard() {
+        if (resetRequested) {
+            return Optional.empty();
+        }
         Minecraft minecraft = Minecraft.getInstance();
         for (var stack : minecraft.player.getInventory().items) {
             Optional<BlockPos> linkedBoard = CircuitMonitorItem.linkedBoard(stack);
@@ -107,6 +112,11 @@ public final class CircuitMonitorOverlay {
         nodes = List.of();
         wires = List.of();
         byId.clear();
+    }
+
+    public static void requestReset() {
+        resetRequested = true;
+        close();
     }
 
     private static void fitView() {
