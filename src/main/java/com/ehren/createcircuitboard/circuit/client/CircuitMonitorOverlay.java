@@ -21,6 +21,7 @@ public final class CircuitMonitorOverlay {
     private static List<CircuitSyncPayload.WireData> wires = List.of();
     private static final Map<Integer, CircuitSyncPayload.NodeData> byId = new HashMap<>();
     private static int ticks;
+    private static int linkGraceTicks;
     private static float scale = 1.0f;
     private static int minX, minY, maxX, maxY;
 
@@ -30,6 +31,7 @@ public final class CircuitMonitorOverlay {
     public static void open(BlockPos pos) {
         boardPos = pos;
         ticks = 0;
+        linkGraceTicks = 40;
         nodes = List.of();
         wires = List.of();
         byId.clear();
@@ -62,7 +64,7 @@ public final class CircuitMonitorOverlay {
         boolean linked = minecraft.player.getInventory().items.stream()
                 .anyMatch(stack -> CircuitMonitorItem.isLinkedTo(stack, boardPos))
                 || CircuitMonitorItem.isLinkedTo(minecraft.player.getOffhandItem(), boardPos);
-        if (!linked) {
+        if (!linked && linkGraceTicks-- <= 0) {
             close();
             return;
         }
@@ -117,19 +119,28 @@ public final class CircuitMonitorOverlay {
             }
         }
         int radius = Math.max(3, Math.round(8 * scale));
+        float textScale = Math.min(1.0f, Math.max(0.5f, scale));
         for (CircuitSyncPayload.NodeData node : nodes) {
             int nodeX = x(node, centerX);
             int nodeY = y(node, centerY);
             graphics.fill(nodeX - radius, nodeY - radius, nodeX + radius, nodeY + radius,
                     node.signal() > 0 ? 0xFF55DD55 : colorForKind(node.kindEnum()));
             graphics.renderOutline(nodeX - radius, nodeY - radius, radius * 2, radius * 2, 0xFF000000);
-            graphics.drawCenteredString(Minecraft.getInstance().font, labelForKind(node.kindEnum()),
-                    nodeX, nodeY - radius - 10, 0xFFFFFF);
+            drawScaledCentered(graphics, labelForKind(node.kindEnum()), nodeX, nodeY - radius - 10, 0xFFFFFF, textScale);
             if (node.signal() > 0) {
-                graphics.drawCenteredString(Minecraft.getInstance().font, String.valueOf(node.signal()),
-                        nodeX, nodeY + radius + 2, 0xFFFFFF);
+                drawScaledCentered(graphics, String.valueOf(node.signal()), nodeX, nodeY + radius + 2,
+                        0xFFFFFF, textScale);
             }
         }
+    }
+
+    private static void drawScaledCentered(GuiGraphics graphics, String text, int centerX, int y, int color,
+                                           float scale) {
+        graphics.pose().pushPose();
+        graphics.pose().translate(centerX, y, 0);
+        graphics.pose().scale(scale, scale, 1.0f);
+        graphics.drawCenteredString(Minecraft.getInstance().font, text, 0, 0, color);
+        graphics.pose().popPose();
     }
 
     private static int x(CircuitSyncPayload.NodeData node, int center) {
