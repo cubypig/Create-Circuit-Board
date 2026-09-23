@@ -8,6 +8,7 @@ import com.ehren.createcircuitboard.circuit.network.AddNodePayload;
 import com.ehren.createcircuitboard.circuit.network.CircuitSyncPayload;
 import com.ehren.createcircuitboard.circuit.network.MoveNodePayload;
 import com.ehren.createcircuitboard.circuit.network.RemoveNodePayload;
+import com.ehren.createcircuitboard.circuit.network.LoadCircuitPayload;
 import com.ehren.createcircuitboard.circuit.network.SetNodeFrequencyPayload;
 import com.ehren.createcircuitboard.circuit.network.SetNodeConfigValuePayload;
 import com.ehren.createcircuitboard.circuit.network.SetNodeKindPayload;
@@ -19,6 +20,7 @@ import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.gui.screens.ConfirmScreen;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.Util;
 import net.minecraft.core.BlockPos;
@@ -78,6 +80,17 @@ public class CircuitBoardScreen extends Screen {
     private boolean movingNode;
     private int movingNodeGridX;
     private int movingNodeGridY;
+    private final java.util.Set<Integer> selectedNodeIds = new java.util.HashSet<>();
+    private boolean selectingNodes;
+    private boolean movingSelectedNodes;
+    private double selectionStartMouseX;
+    private double selectionStartMouseY;
+    private double selectionCurrentMouseX;
+    private double selectionCurrentMouseY;
+    private int groupDragStartGridX;
+    private int groupDragStartGridY;
+    private final Map<Integer, int[]> groupDragOrigins = new HashMap<>();
+    private CircuitBlueprint copiedSelection;
 
     /** First node clicked while wiring (right-click and drag to another node to connect). */
     private Integer wireStartNodeId;
@@ -118,6 +131,7 @@ public class CircuitBoardScreen extends Screen {
         for (CircuitSyncPayload.NodeData node : nodes) {
             nodesById.put(node.id(), node);
         }
+        selectedNodeIds.retainAll(nodesById.keySet());
     }
 
     /** Whether the board has the creative upgrade, so a loaded circuit can be any size. */
@@ -380,6 +394,14 @@ public class CircuitBoardScreen extends Screen {
         drawWires(graphics, mouseX, mouseY);
         drawWirePreview(graphics, mouseX, mouseY);
         drawNodes(graphics, mouseX, mouseY);
+        if (selectingNodes) {
+            int left = (int) Math.min(selectionStartMouseX, selectionCurrentMouseX);
+            int top = (int) Math.min(selectionStartMouseY, selectionCurrentMouseY);
+            int right = (int) Math.max(selectionStartMouseX, selectionCurrentMouseX);
+            int bottom = (int) Math.max(selectionStartMouseY, selectionCurrentMouseY);
+            graphics.fill(left, top, right, bottom, 0x302080FF);
+            graphics.renderOutline(left, top, right - left, bottom - top, 0xFF80B8FF);
+        }
         // Seal off the node layer so nothing in it can occlude the UI drawn on top.
         //
         // GUI draws are depth-tested (RenderType.gui uses LEQUAL and writes depth), and the node
@@ -406,6 +428,10 @@ public class CircuitBoardScreen extends Screen {
             drawFittedString(graphics, Component.translatable("gui.createcircuitboard.circuit_board.wiring_hint"), 10, 36, 0xFFFFFF);
         } else {
             drawFittedString(graphics, Component.translatable("gui.createcircuitboard.circuit_board.place_hint"), 10, 36, 0xAAAAAA);
+        }
+        if (!selectedNodeIds.isEmpty()) {
+            drawFittedString(graphics, Component.literal("X: delete " + selectedNodeIds.size()
+                    + " selected | Ctrl+C: copy | Ctrl+V: paste"), 10, 50, 0xAAAAAA);
         }
 
         drawHotbar(graphics, mouseX, mouseY);
@@ -706,6 +732,9 @@ public class CircuitBoardScreen extends Screen {
             }
             CircuitNodeKind kind = node.kindEnum();
             int color = colorForKind(kind);
+            if (selectedNodeIds.contains(node.id())) {
+                graphics.renderOutline(x - radius - 2, y - radius - 2, radius * 2 + 4, radius * 2 + 4, 0xFFFFFF00);
+            }
             if (wireStartNodeId != null && wireStartNodeId == node.id()) {
                 color = 0xFFFFAA00;
             }
@@ -911,6 +940,12 @@ public class CircuitBoardScreen extends Screen {
         CircuitSyncPayload.NodeData clicked = nodeAt(mouseX, mouseY);
 
         if (button == 0) {
+            if (hasControlDown()) {
+                selectingNodes = true;
+                selectionStartMouseX = selectionCurrentMouseX = mouseX;
+                selectionStartMouseY = selectionCurrentMouseY = mouseY;
+                return true;
+            }
             if (clicked == null) {
                 // The server enforces this too; checking here avoids a pointless round trip and
                 // lets the counter flash red as immediate feedback.
@@ -927,9 +962,21 @@ public class CircuitBoardScreen extends Screen {
                     return true;
                 }
                 PacketDistributor.sendToServer(new AddNodePayload(boardPos, gridX, gridY, placeKind.ordinal()));
-            } else if (hasControlDown()) {
-                // Ctrl+click an existing node to rename it (cosmetic label shown above it).
-                openLabelEditor(clicked);
+            } else if (selectedNodeIds.contains(clicked.id())) {
+                pendingNodeDragId = clicked.id();
+                movingNodeGridX = clicked.gridX();
+                movingNodeGridY = clicked.gridY();
+                dragStartMouseX = mouseX;
+                dragStartMouseY = mouseY;
+                movingSelectedNodes = true;
+                groupDragStartGridX = clicked.gridX();
+                groupDragStartGridY = clicked.gridY();
+                groupDragOrigins.clear();
+                for (CircuitSyncPayload.NodeData node : nodes) {
+                    if (selectedNodeIds.contains(node.id())) {
+                        groupDragOrigins.put(node.id(), new int[]{node.gridX(), node.gridY()});
+                    }
+                }
             } else if (hasShiftDown()) {
                 // Shift-click an existing node to cycle its kind.
                 PacketDistributor.sendToServer(new SetNodeKindPayload(boardPos, clicked.id(), nextKind(clicked.kindEnum()).ordinal()));
@@ -974,6 +1021,11 @@ public class CircuitBoardScreen extends Screen {
         if (draggingHotbarSlot >= 0) {
             return true;
         }
+        if (selectingNodes && button == 0) {
+            selectionCurrentMouseX = mouseX;
+            selectionCurrentMouseY = mouseY;
+            return true;
+        }
         if (button == 0 && pendingNodeDragId != null) {
             if (!movingNode && Math.hypot(mouseX - dragStartMouseX, mouseY - dragStartMouseY) >= 3.0) {
                 movingNode = true;
@@ -981,7 +1033,7 @@ public class CircuitBoardScreen extends Screen {
             if (movingNode) {
                 int targetGridX = gridXForScreen(mouseX);
                 int targetGridY = gridYForScreen(mouseY);
-                boolean occupied = nodes.stream().anyMatch(node -> node.id() != pendingNodeDragId
+                boolean occupied = nodes.stream().anyMatch(node -> !selectedNodeIds.contains(node.id())
                         && node.gridX() == targetGridX && node.gridY() == targetGridY);
                 if (!occupied) {
                     movingNodeGridX = targetGridX;
@@ -1008,13 +1060,54 @@ public class CircuitBoardScreen extends Screen {
     @Override
     public boolean mouseReleased(double mouseX, double mouseY, int button) {
         dragging = false;
+        if (selectingNodes && button == 0) {
+            selectionCurrentMouseX = mouseX;
+            selectionCurrentMouseY = mouseY;
+            boolean dragged = Math.hypot(selectionCurrentMouseX - selectionStartMouseX,
+                    selectionCurrentMouseY - selectionStartMouseY) >= 3.0;
+            selectingNodes = false;
+            if (!dragged) {
+                CircuitSyncPayload.NodeData clicked = nodeAt(selectionStartMouseX, selectionStartMouseY);
+                if (clicked != null) {
+                    openLabelEditor(clicked);
+                }
+                return true;
+            }
+            selectedNodeIds.clear();
+            double left = Math.min(selectionStartMouseX, selectionCurrentMouseX);
+            double right = Math.max(selectionStartMouseX, selectionCurrentMouseX);
+            double top = Math.min(selectionStartMouseY, selectionCurrentMouseY);
+            double bottom = Math.max(selectionStartMouseY, selectionCurrentMouseY);
+            for (CircuitSyncPayload.NodeData node : nodes) {
+                double x = screenXForNode(node);
+                double y = screenYForNode(node);
+                if (x >= left && x <= right && y >= top && y <= bottom) {
+                    selectedNodeIds.add(node.id());
+                }
+            }
+            return true;
+        }
         if (pendingNodeDragId != null && button == 0) {
             int nodeId = pendingNodeDragId;
             pendingNodeDragId = null;
             if (movingNode) {
                 movingNode = false;
-                PacketDistributor.sendToServer(new MoveNodePayload(
-                        boardPos, nodeId, movingNodeGridX, movingNodeGridY));
+                if (movingSelectedNodes) {
+                    int dx = movingNodeGridX - groupDragStartGridX;
+                    int dy = movingNodeGridY - groupDragStartGridY;
+                    for (Map.Entry<Integer, int[]> entry : groupDragOrigins.entrySet()) {
+                        PacketDistributor.sendToServer(new MoveNodePayload(boardPos, entry.getKey(),
+                                entry.getValue()[0] + dx, entry.getValue()[1] + dy));
+                    }
+                } else {
+                    PacketDistributor.sendToServer(new MoveNodePayload(
+                            boardPos, nodeId, movingNodeGridX, movingNodeGridY));
+                }
+                movingSelectedNodes = false;
+                groupDragOrigins.clear();
+            } else if (movingSelectedNodes) {
+                movingSelectedNodes = false;
+                groupDragOrigins.clear();
             } else {
                 PacketDistributor.sendToServer(new RemoveNodePayload(boardPos, nodeId));
             }
@@ -1084,10 +1177,71 @@ public class CircuitBoardScreen extends Screen {
             if (save && labelEditingNodeId != null) {
                 PacketDistributor.sendToServer(new SetNodeLabelPayload(boardPos, labelEditingNodeId, labelEditBox.getValue()));
             }
+
             removeWidget(labelEditBox);
             labelEditBox = null;
         }
         labelEditingNodeId = null;
+    }
+
+    private CircuitBlueprint selectedBlueprint() {
+        CircuitBlueprint all = captureBlueprint();
+        List<CircuitBlueprint.Node> selected = new ArrayList<>();
+        Map<Integer, Integer> index = new HashMap<>();
+        for (CircuitSyncPayload.NodeData node : nodes) {
+            if (selectedNodeIds.contains(node.id())) {
+                index.put(node.id(), selected.size());
+                selected.add(new CircuitBlueprint.Node(node.gridX(), node.gridY(), node.kind(),
+                        node.configValue(), node.label(),
+                        new CircuitBlueprint.Frequencies(node.freqFirst(), node.freqLast())));
+            }
+        }
+        List<CircuitBlueprint.Wire> selectedWires = new ArrayList<>();
+        for (int i = 0; i < all.wires().size(); i++) {
+            CircuitSyncPayload.WireData source = wires.get(i);
+            CircuitBlueprint.Wire wire = all.wires().get(i);
+            Integer from = index.get(source.fromNodeId());
+            Integer to = index.get(source.toNodeId());
+            if (from != null && to != null) {
+                selectedWires.add(new CircuitBlueprint.Wire(from, to));
+            }
+        }
+        return new CircuitBlueprint(selected, selectedWires);
+    }
+
+    private void pasteSelection() {
+        if (copiedSelection == null || copiedSelection.nodes().isEmpty()) {
+            return;
+        }
+        CircuitBlueprint current = captureBlueprint();
+        List<CircuitBlueprint.Node> mergedNodes = new ArrayList<>(current.nodes());
+        int minX = copiedSelection.nodes().stream().mapToInt(CircuitBlueprint.Node::gridX).min().orElse(0);
+        int minY = copiedSelection.nodes().stream().mapToInt(CircuitBlueprint.Node::gridY).min().orElse(0);
+        int offsetX = minX + 1;
+        int offsetY = minY + 1;
+        boolean occupied;
+        do {
+            final int candidateX = offsetX;
+            final int candidateY = offsetY;
+            occupied = mergedNodes.stream().anyMatch(existing -> copiedSelection.nodes().stream().anyMatch(copy ->
+                    existing.gridX() == copy.gridX() + candidateX
+                            && existing.gridY() == copy.gridY() + candidateY));
+            offsetX++;
+            offsetY++;
+        } while (occupied);
+        offsetX--;
+        offsetY--;
+        int nodeOffset = mergedNodes.size();
+        for (CircuitBlueprint.Node node : copiedSelection.nodes()) {
+            mergedNodes.add(new CircuitBlueprint.Node(node.gridX() + offsetX, node.gridY() + offsetY,
+                    node.kind(), node.configValue(), node.label(), node.frequencies()));
+        }
+        List<CircuitBlueprint.Wire> mergedWires = new ArrayList<>(current.wires());
+        for (CircuitBlueprint.Wire wire : copiedSelection.wires()) {
+            mergedWires.add(new CircuitBlueprint.Wire(wire.fromIndex() + nodeOffset, wire.toIndex() + nodeOffset));
+        }
+        PacketDistributor.sendToServer(new LoadCircuitPayload(boardPos,
+                new CircuitBlueprint(mergedNodes, mergedWires)));
     }
 
     @Override
@@ -1101,6 +1255,27 @@ public class CircuitBoardScreen extends Screen {
                 closeLabelEditor(false);
                 return true;
             }
+        }
+        if (keyCode == GLFW.GLFW_KEY_X && !selectedNodeIds.isEmpty()) {
+            minecraft.setScreen(new ConfirmScreen(confirmed -> {
+                if (confirmed) {
+                    for (Integer nodeId : new ArrayList<>(selectedNodeIds)) {
+                        PacketDistributor.sendToServer(new RemoveNodePayload(boardPos, nodeId));
+                    }
+                    selectedNodeIds.clear();
+                }
+                minecraft.setScreen(this);
+            }, Component.literal("Delete selected nodes?"),
+                    Component.literal("This will remove " + selectedNodeIds.size() + " nodes and their wires.")));
+            return true;
+        }
+        if (hasControlDown() && keyCode == GLFW.GLFW_KEY_C && !selectedNodeIds.isEmpty()) {
+            copiedSelection = selectedBlueprint();
+            return true;
+        }
+        if (hasControlDown() && keyCode == GLFW.GLFW_KEY_V) {
+            pasteSelection();
+            return true;
         }
         return super.keyPressed(keyCode, scanCode, modifiers);
     }
