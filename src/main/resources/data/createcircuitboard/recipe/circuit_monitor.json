@@ -8,14 +8,17 @@
     "E": {
       "item": "create:electron_tube"
     },
-    "C": {
-      "item": "createcircuitboard:circuit_board"
+    "T": {
+      "item": "create:transmitter"
+    },
+    "W": {
+      "item": "create:wrench"
     }
   },
   "pattern": [
     " G ",
-    "ECE",
-    " C "
+    "ETE",
+    " W "
   ],
   "result": {
     "count": 1,
