@@ -2,10 +2,16 @@ package com.ehren.createcircuitboard.circuit.network;
 
 import com.ehren.createcircuitboard.CreateCircuitBoardMod;
 import com.ehren.createcircuitboard.circuit.CircuitBoardBlockEntity;
+import com.ehren.createcircuitboard.circuit.CircuitNode;
 import com.ehren.createcircuitboard.circuit.CircuitNodeKind;
+import com.ehren.createcircuitboard.circuit.CircuitSoundStorage;
+import com.ehren.createcircuitboard.compat.SimulatedCompat;
 import net.minecraft.core.BlockPos;
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.phys.Vec3;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
@@ -31,6 +37,7 @@ public final class CircuitBoardNetworking {
         registrar.playToServer(SetNodeKindPayload.TYPE, SetNodeKindPayload.CODEC, CircuitBoardNetworking::handleSetNodeKind);
         registrar.playToServer(SetNodeFrequencyPayload.TYPE, SetNodeFrequencyPayload.CODEC, CircuitBoardNetworking::handleSetNodeFrequency);
         registrar.playToServer(SetNodeConfigValuePayload.TYPE, SetNodeConfigValuePayload.CODEC, CircuitBoardNetworking::handleSetNodeConfigValue);
+        registrar.playToServer(SetNodeSensorConfigPayload.TYPE, SetNodeSensorConfigPayload.CODEC, CircuitBoardNetworking::handleSetNodeSensorConfig);
         registrar.playToServer(SetNodeLabelPayload.TYPE, SetNodeLabelPayload.CODEC, CircuitBoardNetworking::handleSetNodeLabel);
         registrar.playToServer(SetWirePayload.TYPE, SetWirePayload.CODEC, CircuitBoardNetworking::handleSetWire);
         registrar.playToServer(LoadCircuitPayload.TYPE, LoadCircuitPayload.CODEC, CircuitBoardNetworking::handleLoadCircuit);
@@ -38,6 +45,13 @@ public final class CircuitBoardNetworking {
                 CircuitBoardNetworking::handleMonitorSync);
         registrar.playToServer(ResetCircuitMonitorPayload.TYPE, ResetCircuitMonitorPayload.CODEC,
                 CircuitBoardNetworking::handleResetMonitor);
+        registrar.playToServer(UndoCircuitPayload.TYPE, UndoCircuitPayload.CODEC, CircuitBoardNetworking::handleUndoCircuit);
+        registrar.playToServer(RedoCircuitPayload.TYPE, RedoCircuitPayload.CODEC, CircuitBoardNetworking::handleRedoCircuit);
+        registrar.playToServer(UploadCircuitSoundPayload.TYPE, UploadCircuitSoundPayload.CODEC, CircuitBoardNetworking::handleUploadSound);
+        registrar.playToServer(ClearCircuitSoundPayload.TYPE, ClearCircuitSoundPayload.CODEC, CircuitBoardNetworking::handleClearSound);
+        registrar.playToServer(RequestCircuitSoundPayload.TYPE, RequestCircuitSoundPayload.CODEC, CircuitBoardNetworking::handleRequestSound);
+        registrar.playToServer(UnregisterCircuitViewerPayload.TYPE, UnregisterCircuitViewerPayload.CODEC,
+                CircuitBoardNetworking::handleUnregisterViewer);
 
         registrar.playToClient(OpenCircuitScreenPayload.TYPE, OpenCircuitScreenPayload.CODEC,
                 (payload, context) -> context.enqueueWork(() ->
@@ -48,15 +62,25 @@ public final class CircuitBoardNetworking {
         registrar.playToClient(CircuitSyncPayload.TYPE, CircuitSyncPayload.CODEC,
                 (payload, context) -> context.enqueueWork(() ->
                         com.ehren.createcircuitboard.circuit.client.CircuitBoardClientHandler.onSync(payload)));
+        registrar.playToClient(PlayCircuitSoundPayload.TYPE, PlayCircuitSoundPayload.CODEC,
+                (payload, context) -> context.enqueueWork(() ->
+                        com.ehren.createcircuitboard.circuit.client.CircuitSoundPlayer.play(payload)));
+        registrar.playToClient(CircuitSoundDataPayload.TYPE, CircuitSoundDataPayload.CODEC,
+                (payload, context) -> context.enqueueWork(() ->
+                        com.ehren.createcircuitboard.circuit.client.CircuitSoundPlayer.remember(payload.soundId(), payload.data())));
+        registrar.playToClient(CircuitNoticePayload.TYPE, CircuitNoticePayload.CODEC,
+                (payload, context) -> context.enqueueWork(() ->
+                        com.ehren.createcircuitboard.circuit.client.CircuitBoardClientHandler.showNotice(payload.translationKey())));
     }
 
     public static void openScreen(ServerPlayer player, CircuitBoardBlockEntity board) {
+        CircuitBoardViewers.register(player, board.getBlockPos());
         PacketDistributor.sendToPlayer(player, new OpenCircuitScreenPayload(board.getBlockPos()));
         PacketDistributor.sendToPlayer(player, CircuitSyncPayload.of(board));
     }
 
     public static void openMonitorScreen(ServerPlayer player, BlockPos boardPos) {
-        if (resolveMonitorBoard(player, boardPos) instanceof CircuitBoardBlockEntity board) {
+        if (resolveBoardForSync(player, boardPos) instanceof CircuitBoardBlockEntity board) {
             PacketDistributor.sendToPlayer(player, new OpenCircuitMonitorPayload(boardPos));
             PacketDistributor.sendToPlayer(player, CircuitSyncPayload.of(board));
         }
@@ -66,8 +90,17 @@ public final class CircuitBoardNetworking {
                                           net.neoforged.neoforge.network.handling.IPayloadContext context) {
         context.enqueueWork(() -> {
             ServerPlayer player = (ServerPlayer) context.player();
-            if (resolveMonitorBoard(player, payload.boardPos()) instanceof CircuitBoardBlockEntity board) {
+            if (resolveBoardForSync(player, payload.boardPos()) instanceof CircuitBoardBlockEntity board) {
                 PacketDistributor.sendToPlayer(player, CircuitSyncPayload.of(board));
+            }
+        });
+    }
+
+    private static void handleUnregisterViewer(UnregisterCircuitViewerPayload payload,
+                                               net.neoforged.neoforge.network.handling.IPayloadContext context) {
+        context.enqueueWork(() -> {
+            if (context.player() instanceof ServerPlayer player) {
+                CircuitBoardViewers.unregister(player);
             }
         });
     }
@@ -86,12 +119,11 @@ public final class CircuitBoardNetworking {
     }
 
     /**
-     * Monitor refreshes deliberately do not use the normal player-distance check. Sable sublevels
-     * can report their board coordinates in a different space from the player, even while the
-     * player is interacting with the board. The monitor is read-only, so the relaxed lookup cannot
-     * mutate a board or bypass any editing permission.
+     * Live GUI refreshes deliberately skip the player-distance check. Sable sublevels can report
+     * board coordinates in a different space from the player, even while the player is viewing or
+     * editing the board. Sync is read-only, so this cannot mutate a board or bypass permissions.
      */
-    private static CircuitBoardBlockEntity resolveMonitorBoard(ServerPlayer player, BlockPos boardPos) {
+    public static CircuitBoardBlockEntity resolveBoardForSync(ServerPlayer player, BlockPos boardPos) {
         Level level = player.level();
         if (!level.isLoaded(boardPos)) {
             return null;
@@ -139,6 +171,7 @@ public final class CircuitBoardNetworking {
             if (board == null) {
                 return;
             }
+            board.recordHistoryBeforeEdit();
             if (!board.applyBlueprint(payload.blueprint())) {
                 player.displayClientMessage(
                         net.minecraft.network.chat.Component.translatable("gui.createcircuitboard.circuit_board.load_too_large"), true);
@@ -155,9 +188,10 @@ public final class CircuitBoardNetworking {
                 return;
             }
             CircuitNodeKind kind = CircuitNodeKind.byId(payload.kind());
-            if (!kind.isAvailable()) {
+            if (!kind.isAvailable() || (kind.isSimulatedSensor() && !board.isSimulatedSensorUnlocked(kind))) {
                 return;
             }
+            board.recordHistoryBeforeEdit();
             board.addNode(payload.gridX(), payload.gridY(), kind);
             syncAndBroadcast(board);
         });
@@ -170,7 +204,13 @@ public final class CircuitBoardNetworking {
             if (board == null) {
                 return;
             }
-            board.removeNode(payload.nodeId());
+            if (payload.nodeIds().isEmpty()) {
+                return;
+            }
+            board.recordHistoryBeforeEdit();
+            for (int nodeId : payload.nodeIds()) {
+                board.removeNode(nodeId);
+            }
             syncAndBroadcast(board);
         });
     }
@@ -182,7 +222,13 @@ public final class CircuitBoardNetworking {
             if (board == null) {
                 return;
             }
-            board.moveNode(payload.nodeId(), payload.gridX(), payload.gridY());
+            if (payload.moves().isEmpty()) {
+                return;
+            }
+            board.recordHistoryBeforeEdit();
+            for (MoveNodePayload.Move move : payload.moves()) {
+                board.moveNode(move.nodeId(), move.gridX(), move.gridY());
+            }
             syncAndBroadcast(board);
         });
     }
@@ -195,9 +241,10 @@ public final class CircuitBoardNetworking {
                 return;
             }
             CircuitNodeKind kind = CircuitNodeKind.byId(payload.kind());
-            if (!kind.isAvailable()) {
+            if (!kind.isAvailable() || (kind.isSimulatedSensor() && !board.isSimulatedSensorUnlocked(kind))) {
                 return;
             }
+            board.recordHistoryBeforeEdit();
             board.setNodeKind(payload.nodeId(), kind);
             syncAndBroadcast(board);
         });
@@ -210,6 +257,7 @@ public final class CircuitBoardNetworking {
             if (board == null) {
                 return;
             }
+            board.recordHistoryBeforeEdit();
             board.setNodeFrequency(payload.nodeId(), payload.firstSlot(), payload.stack());
             syncAndBroadcast(board);
         });
@@ -222,8 +270,23 @@ public final class CircuitBoardNetworking {
             if (board == null) {
                 return;
             }
+
+            board.recordHistoryBeforeEdit();
             board.setNodeConfigValue(payload.nodeId(), payload.value());
             syncAndBroadcast(board);
+        });
+    }
+
+    private static void handleSetNodeSensorConfig(SetNodeSensorConfigPayload payload,
+                                                   net.neoforged.neoforge.network.handling.IPayloadContext context) {
+        context.enqueueWork(() -> {
+            ServerPlayer player = (ServerPlayer) context.player();
+            CircuitBoardBlockEntity board = resolveBoard(player, payload.boardPos());
+            if (board != null) {
+                board.recordHistoryBeforeEdit();
+                if (!board.setNodeSensorConfig(payload.nodeId(), payload.slot(), payload.value())) return;
+                syncAndBroadcast(board);
+            }
         });
     }
 
@@ -234,6 +297,7 @@ public final class CircuitBoardNetworking {
             if (board == null) {
                 return;
             }
+            board.recordHistoryBeforeEdit();
             board.setNodeLabel(payload.nodeId(), payload.label());
             syncAndBroadcast(board);
         });
@@ -246,12 +310,114 @@ public final class CircuitBoardNetworking {
             if (board == null) {
                 return;
             }
+            board.recordHistoryBeforeEdit();
             if (payload.add()) {
-                board.addWire(payload.fromNodeId(), payload.toNodeId());
+                board.addWire(payload.fromNodeId(), payload.toNodeId(), payload.fromPort());
             } else {
-                board.removeWire(payload.fromNodeId(), payload.toNodeId());
+                board.removeWire(payload.fromNodeId(), payload.toNodeId(), payload.fromPort());
             }
             syncAndBroadcast(board);
+        });
+    }
+
+    private static void handleUndoCircuit(UndoCircuitPayload payload,
+                                          net.neoforged.neoforge.network.handling.IPayloadContext context) {
+        context.enqueueWork(() -> {
+            ServerPlayer player = (ServerPlayer) context.player();
+            CircuitBoardBlockEntity board = resolveBoard(player, payload.boardPos());
+            if (board != null && board.undo()) syncAndBroadcast(board);
+        });
+    }
+
+    private static void handleRedoCircuit(RedoCircuitPayload payload,
+                                          net.neoforged.neoforge.network.handling.IPayloadContext context) {
+        context.enqueueWork(() -> {
+            ServerPlayer player = (ServerPlayer) context.player();
+            CircuitBoardBlockEntity board = resolveBoard(player, payload.boardPos());
+            if (board != null && board.redo()) syncAndBroadcast(board);
+        });
+    }
+
+    public static void playSound(ServerLevel level, BlockPos boardPos, CircuitNode node, boolean stop) {
+        Vec3 projected = SimulatedCompat.worldSoundPosition(level, boardPos);
+        Vec3 block = Vec3.atCenterOf(boardPos);
+        int soundId = node.getAuxB();
+        if (!stop && soundId != 0 && CircuitSoundStorage.get(level).get(soundId) == null) {
+            soundId = 0;
+        }
+        PlayCircuitSoundPayload payload = new PlayCircuitSoundPayload(boardPos, node.getId(),
+                projected.x, projected.y, projected.z, node.getAuxA(), node.getConfigValue(),
+                Math.max(1, node.getSignal()), soundId, stop);
+        double rangeSq = 48.0 * 48.0;
+        for (ServerPlayer player : level.players()) {
+            if (player.distanceToSqr(projected) <= rangeSq || player.distanceToSqr(block) <= rangeSq) {
+                PacketDistributor.sendToPlayer(player, payload);
+            }
+        }
+    }
+
+    private static void handleUploadSound(UploadCircuitSoundPayload payload,
+                                          net.neoforged.neoforge.network.handling.IPayloadContext context) {
+        context.enqueueWork(() -> {
+            ServerPlayer player = (ServerPlayer) context.player();
+            CircuitBoardBlockEntity board = resolveBoard(player, payload.boardPos());
+            if (board == null || !(player.level() instanceof ServerLevel level)) {
+                return;
+            }
+            CircuitNode node = board.getNode(payload.nodeId());
+            if (!com.ehren.createcircuitboard.CircuitBoardConfigs.allowCustomAudio()) {
+                notice(player, "gui.createcircuitboard.sound.uploads_disabled");
+                return;
+            }
+            if (node == null || node.getKind() != CircuitNodeKind.SOUND || !CircuitSoundStorage.isOgg(payload.data())) {
+                notice(player, "gui.createcircuitboard.sound.invalid");
+                return;
+            }
+            int soundId = CircuitSoundStorage.get(level).store(payload.data());
+            board.recordHistoryBeforeEdit();
+            node.setAuxB(soundId);
+            board.setChanged();
+            syncAndBroadcast(board);
+            CircuitSoundDataPayload data = new CircuitSoundDataPayload(soundId, payload.data());
+            PacketDistributor.sendToPlayer(player, data);
+            PacketDistributor.sendToPlayersTrackingChunk(level, new net.minecraft.world.level.ChunkPos(payload.boardPos()), data);
+            notice(player, "gui.createcircuitboard.sound.imported");
+        });
+    }
+
+    private static void notice(ServerPlayer player, String translationKey) {
+        PacketDistributor.sendToPlayer(player, new CircuitNoticePayload(translationKey));
+    }
+
+    private static void handleClearSound(ClearCircuitSoundPayload payload,
+                                         net.neoforged.neoforge.network.handling.IPayloadContext context) {
+        context.enqueueWork(() -> {
+            ServerPlayer player = (ServerPlayer) context.player();
+            CircuitBoardBlockEntity board = resolveBoard(player, payload.boardPos());
+            if (board == null) {
+                return;
+            }
+            CircuitNode node = board.getNode(payload.nodeId());
+            if (node == null || node.getKind() != CircuitNodeKind.SOUND || node.getAuxB() == 0) {
+                return;
+            }
+            board.recordHistoryBeforeEdit();
+            node.setAuxB(0);
+            board.setChanged();
+            syncAndBroadcast(board);
+        });
+    }
+
+    private static void handleRequestSound(RequestCircuitSoundPayload payload,
+                                           net.neoforged.neoforge.network.handling.IPayloadContext context) {
+        context.enqueueWork(() -> {
+            if (!(context.player() instanceof ServerPlayer player) || !(player.level() instanceof ServerLevel level)) {
+                return;
+            }
+            byte[] data = CircuitSoundStorage.get(level).get(payload.soundId());
+            if (data != null) {
+                PacketDistributor.sendToPlayer(player, new CircuitSoundDataPayload(payload.soundId(), data));
+            }
         });
     }
 }

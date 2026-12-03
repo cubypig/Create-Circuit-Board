@@ -5,6 +5,8 @@ import com.ehren.createcircuitboard.circuit.CircuitBoardBlock;
 import com.ehren.createcircuitboard.circuit.CircuitCoverItem;
 import com.ehren.createcircuitboard.circuit.CircuitExtensionItem;
 import com.ehren.createcircuitboard.circuit.CircuitMonitorItem;
+import com.ehren.createcircuitboard.circuit.SimulatedSensorUnlockItem;
+import com.ehren.createcircuitboard.circuit.CircuitNodeKind;
 import com.ehren.createcircuitboard.compat.DriveBySableCompat;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.SoundType;
@@ -47,6 +49,17 @@ public final class ModBlocks {
 
     public static final DeferredItem<Item> CIRCUIT_MONITOR = ITEMS.register("circuit_monitor",
             () -> new CircuitMonitorItem(new Item.Properties().stacksTo(1)));
+
+    public static final DeferredItem<Item> SIMULATED_GIMBAL_UNLOCK = ITEMS.register("simulated_gimbal_unlock",
+            () -> new SimulatedSensorUnlockItem(new Item.Properties(), CircuitNodeKind.SIMULATED_GIMBAL_SENSOR));
+    public static final DeferredItem<Item> SIMULATED_VELOCITY_UNLOCK = ITEMS.register("simulated_velocity_unlock",
+            () -> new SimulatedSensorUnlockItem(new Item.Properties(), CircuitNodeKind.SIMULATED_VELOCITY_SENSOR));
+    public static final DeferredItem<Item> SIMULATED_ANGULAR_VELOCITY_UNLOCK = ITEMS.register(
+            "simulated_angular_velocity_unlock",
+            () -> new SimulatedSensorUnlockItem(new Item.Properties(),
+                    CircuitNodeKind.SIMULATED_ANGULAR_VELOCITY_SENSOR));
+    public static final DeferredItem<Item> SIMULATED_ALTITUDE_UNLOCK = ITEMS.register("simulated_altitude_unlock",
+            () -> new SimulatedSensorUnlockItem(new Item.Properties(), CircuitNodeKind.SIMULATED_ALTITUDE_SENSOR));
 
     private ModBlocks() {
     }

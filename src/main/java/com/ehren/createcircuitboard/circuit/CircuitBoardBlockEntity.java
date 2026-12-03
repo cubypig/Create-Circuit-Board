@@ -1,6 +1,7 @@
 package com.ehren.createcircuitboard.circuit;
 
 import com.ehren.createcircuitboard.CreateCircuitBoardMod;
+import com.ehren.createcircuitboard.circuit.network.CircuitBoardNetworking;
 import com.ehren.createcircuitboard.compat.DriveBySableCompat;
 import com.simibubi.create.AllBlocks;
 import com.simibubi.create.Create;
@@ -16,6 +17,7 @@ import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
 import net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket;
+import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.entity.BlockEntity;
@@ -24,11 +26,15 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.neoforged.neoforge.client.model.data.ModelData;
 
 import java.util.ArrayList;
+import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.LinkedHashSet;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.EnumSet;
 
 /**
  * Holds a scrollable/variable-size grid of redstone link nodes and traced wires.
@@ -39,9 +45,14 @@ public final class CircuitBoardBlockEntity extends BlockEntity implements Partia
     private static final int MAX_REENTRANT_PROPAGATION_PASSES = 16;
 
     /** Nodes a fresh board can hold before it needs a Circuit Extension Upgrade. */
-    public static final int BASE_NODE_LIMIT = 25;
+    public static int baseNodeLimit() {
+        return com.ehren.createcircuitboard.CircuitBoardConfigs.baseNodeLimit();
+    }
+
     /** How many extra nodes each Circuit Extension Upgrade grants. */
-    public static final int NODES_PER_EXTENSION = 25;
+    public static int nodesPerExtension() {
+        return com.ehren.createcircuitboard.CircuitBoardConfigs.upgradeNodeValue();
+    }
     /** Capacity value meaning "no limit", granted by the creative upgrade. */
     public static final int UNLIMITED_NODES = -1;
 
@@ -49,7 +60,11 @@ public final class CircuitBoardBlockEntity extends BlockEntity implements Partia
     private final Map<Integer, CircuitNode> nodes = new HashMap<>();
     private final Map<Integer, CircuitLinkNode> linkNodes = new HashMap<>();
     private final Map<Integer, Integer> publishedDriveBySableSignals = new HashMap<>();
+    private final Map<Integer, String> publishedDriveBySableChannelNames = new HashMap<>();
     private final List<CircuitWire> wires = new ArrayList<>();
+    private static final int MAX_HISTORY = 10;
+    private final Deque<CompoundTag> undoHistory = new ArrayDeque<>();
+    private final Deque<CompoundTag> redoHistory = new ArrayDeque<>();
     /** Count of nodes whose kind is tick-driven (DELAY/CLOCK/TOGGLE/RAMP/SEQUENCER), kept in sync as
      *  nodes are added/removed/re-kinded so {@link #tickStatefulGates()} can skip iterating the whole
      *  node map on every server tick for boards that don't have any (the common case). */
@@ -65,7 +80,8 @@ public final class CircuitBoardBlockEntity extends BlockEntity implements Partia
     private ItemStack consumedCoverMaterial = ItemStack.EMPTY;
 
     /** How many nodes this board may hold, or {@link #UNLIMITED_NODES}. Raised by upgrade items. */
-    private int nodeCapacity = BASE_NODE_LIMIT;
+    private int nodeCapacity = baseNodeLimit();
+    private final EnumSet<CircuitNodeKind> simulatedUnlocks = EnumSet.noneOf(CircuitNodeKind.class);
 
     /** Cover state the client has already meshed, so redraws only happen on a real change. */
     private boolean renderedCovered;
@@ -77,6 +93,51 @@ public final class CircuitBoardBlockEntity extends BlockEntity implements Partia
 
     public boolean isCovered() {
         return covered;
+    }
+
+    public void recordHistoryBeforeEdit() {
+        CompoundTag snapshot = new CompoundTag();
+        saveAdditional(snapshot, level.registryAccess());
+        undoHistory.addLast(snapshot);
+        while (undoHistory.size() > MAX_HISTORY) undoHistory.removeFirst();
+        redoHistory.clear();
+    }
+
+    public boolean undo() {
+        if (undoHistory.isEmpty()) return false;
+        CompoundTag current = new CompoundTag();
+        saveAdditional(current, level.registryAccess());
+        redoHistory.addLast(current);
+        restoreHistorySnapshot(undoHistory.removeLast());
+        return true;
+    }
+
+    public boolean redo() {
+        if (redoHistory.isEmpty()) return false;
+        CompoundTag current = new CompoundTag();
+        saveAdditional(current, level.registryAccess());
+        undoHistory.addLast(current);
+        restoreHistorySnapshot(redoHistory.removeLast());
+        return true;
+    }
+
+    private void restoreHistorySnapshot(CompoundTag snapshot) {
+        List<CircuitNode> playing = playingSoundNodes();
+        for (Integer nodeId : new ArrayList<>(linkNodes.keySet())) unregisterLink(nodeId);
+        loadAdditional(snapshot, level.registryAccess());
+        for (CircuitNode old : playing) {
+            CircuitNode now = nodes.get(old.getId());
+            if (now == null || now.getKind() != CircuitNodeKind.SOUND || now.getSignal() <= 0) {
+                stopSoundIfPlaying(old);
+            }
+        }
+        for (CircuitNode node : nodes.values()) registerLinkIfNeeded(node);
+        setChanged();
+        propagateSignals();
+        if (level != null && !level.isClientSide) {
+            BlockState state = getBlockState();
+            level.sendBlockUpdated(worldPosition, state, state, Block.UPDATE_CLIENTS);
+        }
     }
 
     public BlockState getCoverMaterial() {
@@ -130,7 +191,8 @@ public final class CircuitBoardBlockEntity extends BlockEntity implements Partia
     private static boolean isStatefulGate(CircuitNodeKind kind) {
         return kind == CircuitNodeKind.DELAY_GATE || kind == CircuitNodeKind.CLOCK_GATE
                 || kind == CircuitNodeKind.TOGGLE_GATE || kind == CircuitNodeKind.RAMP_GATE
-                || kind == CircuitNodeKind.SEQUENCER_GATE;
+                || kind == CircuitNodeKind.SEQUENCER_GATE || kind.isSimulatedSensor()
+                || kind == CircuitNodeKind.SOUND;
     }
 
     public CircuitNode getNode(int nodeId) {
@@ -154,6 +216,81 @@ public final class CircuitBoardBlockEntity extends BlockEntity implements Partia
         return nodeCapacity == UNLIMITED_NODES;
     }
 
+    public boolean isSimulatedSensorUnlocked(CircuitNodeKind kind) {
+        return simulatedUnlocks.contains(kind);
+    }
+
+    public boolean unlockSimulatedSensor(CircuitNodeKind kind) {
+        if (!kind.isSimulatedSensor() || !com.ehren.createcircuitboard.compat.SimulatedCompat.isLoaded()) {
+            return false;
+        }
+
+        boolean changed = simulatedUnlocks.add(kind);
+        if (changed) setChanged();
+        return changed;
+    }
+
+    public int simulatedUnlockMask() {
+        int mask = 0;
+        for (CircuitNodeKind kind : simulatedUnlocks) {
+            mask |= 1 << kind.ordinal();
+        }
+
+        return mask;
+    }
+
+    /** Labels used by Drive By Sable for a channel, in node order and without duplicates. */
+    public List<String> getDriveBySableChannelLabels(int channel) {
+        Set<String> labels = new LinkedHashSet<>();
+        for (CircuitNode node : nodes.values()) {
+            if (node.getKind() == CircuitNodeKind.DRIVE_BY_SABLE
+                    && node.getConfigValue() == channel && !node.getLabel().isBlank()) {
+                labels.add(node.getLabel());
+            }
+        }
+        return List.copyOf(labels);
+    }
+
+    /**
+     * Cable-network id for a channel: {@code "5"} when unnamed, or {@code "5 (Flaps, Gear)"}
+     * when Drive By Sable nodes on that channel have labels. The leading number stays 1-100
+     * so existing numeric connections keep working.
+     */
+    public String formatDriveBySableChannel(int channel) {
+        List<String> labels = getDriveBySableChannelLabels(channel);
+        if (labels.isEmpty()) {
+            return Integer.toString(channel);
+        }
+        return channel + " (" + String.join(", ", labels) + ")";
+    }
+
+    public List<String> getDriveBySableChannelIds() {
+        List<String> ids = new ArrayList<>(100);
+        for (int channel = 1; channel <= 100; channel++) {
+            ids.add(formatDriveBySableChannel(channel));
+        }
+        return ids;
+    }
+
+    public static int parseDriveBySableChannel(String channel) {
+        if (channel == null || channel.isEmpty()) {
+            return -1;
+        }
+        int digits = 0;
+        while (digits < channel.length() && Character.isDigit(channel.charAt(digits))) {
+            digits++;
+        }
+        if (digits == 0) {
+            return -1;
+        }
+        try {
+            int value = Integer.parseInt(channel.substring(0, digits));
+            return value >= 1 && value <= 100 ? value : -1;
+        } catch (NumberFormatException exception) {
+            return -1;
+        }
+    }
+
     public boolean isAtNodeLimit() {
         return !hasUnlimitedNodes() && nodes.size() >= nodeCapacity;
     }
@@ -163,7 +300,7 @@ public final class CircuitBoardBlockEntity extends BlockEntity implements Partia
         if (hasUnlimitedNodes()) {
             return false;
         }
-        nodeCapacity += NODES_PER_EXTENSION;
+        nodeCapacity += nodesPerExtension();
         setChanged();
         return true;
     }
@@ -203,13 +340,24 @@ public final class CircuitBoardBlockEntity extends BlockEntity implements Partia
 
     public void removeNode(int nodeId) {
         CircuitNode removed = nodes.remove(nodeId);
+        stopSoundIfPlaying(removed);
         if (removed != null && isStatefulGate(removed.getKind())) {
             statefulGateCount--;
         }
         wires.removeIf(wire -> wire.getFromNodeId() == nodeId || wire.getToNodeId() == nodeId);
         unregisterLink(nodeId);
+        compactIfEmpty();
         setChanged();
         propagateSignals();
+    }
+
+    /** Resets id assignment once a board has no design on it, so new placements start from id 0. */
+    private void compactIfEmpty() {
+        if (!nodes.isEmpty()) {
+            return;
+        }
+        wires.clear();
+        nextNodeId.set(0);
     }
 
     /**
@@ -255,6 +403,7 @@ public final class CircuitBoardBlockEntity extends BlockEntity implements Partia
         for (Integer linkedNodeId : new ArrayList<>(linkNodes.keySet())) {
             unregisterLink(linkedNodeId);
         }
+        stopPlayingSounds();
         nodes.clear();
         wires.clear();
         statefulGateCount = 0;
@@ -271,6 +420,10 @@ public final class CircuitBoardBlockEntity extends BlockEntity implements Partia
             node.setLabel(definition.label());
             node.setFrequencySlot(true, definition.frequencies().first());
             node.setFrequencySlot(false, definition.frequencies().last());
+            if (definition.keepAux() && kind != CircuitNodeKind.DRIVE_BY_SABLE) {
+                node.setAuxA(definition.auxA());
+                node.setAuxB(definition.auxB());
+            }
             if (kind == CircuitNodeKind.DRIVE_BY_SABLE) {
                 node.setAuxA(DriveBySableCompat.getSinkSignal(this, definition.configValue()));
             }
@@ -282,7 +435,7 @@ public final class CircuitBoardBlockEntity extends BlockEntity implements Partia
         }
 
         for (CircuitBlueprint.Wire wire : clean.wires()) {
-            wires.add(new CircuitWire(assignedIds[wire.fromIndex()], assignedIds[wire.toIndex()]));
+            wires.add(new CircuitWire(assignedIds[wire.fromIndex()], assignedIds[wire.toIndex()], wire.fromPort()));
         }
 
         // Joining a Create redstone-link network can synchronously deliver power back through
@@ -293,6 +446,9 @@ public final class CircuitBoardBlockEntity extends BlockEntity implements Partia
             registerLinkIfNeeded(nodes.get(id));
         }
 
+        if (clean.nodeCount() == 0) {
+            compactIfEmpty();
+        }
         setChanged();
         propagateSignals();
         return true;
@@ -303,8 +459,12 @@ public final class CircuitBoardBlockEntity extends BlockEntity implements Partia
         if (node == null) {
             return;
         }
+        if (node.getKind() == CircuitNodeKind.SOUND && kind != CircuitNodeKind.SOUND) {
+            stopSoundIfPlaying(node);
+        }
         boolean wasLink = node.getKind().isRedstoneLink();
         boolean willBeLink = kind.isRedstoneLink();
+        boolean wasDriveBySable = node.getKind() == CircuitNodeKind.DRIVE_BY_SABLE;
         if (isStatefulGate(node.getKind())) {
             statefulGateCount--;
         }
@@ -315,6 +475,12 @@ public final class CircuitBoardBlockEntity extends BlockEntity implements Partia
             unregisterLink(nodeId);
         }
         node.setKind(kind);
+        if (kind == CircuitNodeKind.SOUND) {
+            node.setConfigValue(kind.defaultConfigValue());
+            node.setAuxA(0);
+            node.setAuxB(0);
+            node.setSignal(0);
+        }
         if (kind == CircuitNodeKind.DRIVE_BY_SABLE) {
             if (node.getConfigValue() < 1 || node.getConfigValue() > 100) {
                 node.setConfigValue(kind.defaultConfigValue());
@@ -328,6 +494,11 @@ public final class CircuitBoardBlockEntity extends BlockEntity implements Partia
         }
         setChanged();
         propagateSignals();
+        if ((wasDriveBySable || kind == CircuitNodeKind.DRIVE_BY_SABLE)
+                && level != null && !level.isClientSide) {
+            BlockState state = getBlockState();
+            level.sendBlockUpdated(worldPosition, state, state, Block.UPDATE_CLIENTS);
+        }
     }
 
     public void setNodeFrequency(int nodeId, boolean first, ItemStack stack) {
@@ -441,7 +612,7 @@ public final class CircuitBoardBlockEntity extends BlockEntity implements Partia
                     if (wire.getToNodeId() == node.getId()) {
                         CircuitNode source = nodes.get(wire.getFromNodeId());
                         if (source != null) {
-                            inputs.add(source.getSignal());
+                            inputs.add(sourceSignal(source, wire.getFromPort()));
                         }
                     }
                 }
@@ -451,17 +622,15 @@ public final class CircuitBoardBlockEntity extends BlockEntity implements Partia
                     changedAny = true;
                 }
             }
-            // Drive any SEND node fed by a wire from a gate/another node.
-            for (CircuitWire wire : wires) {
-                CircuitNode target = nodes.get(wire.getToNodeId());
-                CircuitNode source = nodes.get(wire.getFromNodeId());
-                if (target == null || source == null || target.getKind() != CircuitNodeKind.SEND) {
+            // SEND nodes mirror their wired inputs; recompute every pass so cutting the last feed turns them off.
+            for (CircuitNode node : nodes.values()) {
+                if (node.getKind() != CircuitNodeKind.SEND) {
                     continue;
                 }
-                int desired = Math.max(0, Math.min(15, source.getSignal()));
-                if (target.getSignal() != desired) {
-                    target.setSignal(desired);
-                    updateNetwork(target.getId());
+                int desired = strongestInput(node);
+                if (node.getSignal() != desired) {
+                    node.setSignal(desired);
+                    updateNetwork(node.getId());
                     changedAny = true;
                 }
             }
@@ -490,7 +659,9 @@ public final class CircuitBoardBlockEntity extends BlockEntity implements Partia
             // DELAY_GATE, CLOCK_GATE, TOGGLE_GATE, RAMP_GATE, SEQUENCER_GATE are only ever updated by
             // tickStatefulGates(); leave them untouched here so structural propagation (wire/node edits)
             // doesn't bypass their tick-based / stateful behaviour.
-            case DELAY_GATE, CLOCK_GATE, TOGGLE_GATE, RAMP_GATE, SEQUENCER_GATE -> node.getSignal();
+            case DELAY_GATE, CLOCK_GATE, TOGGLE_GATE, RAMP_GATE, SEQUENCER_GATE,
+                    SIMULATED_GIMBAL_SENSOR, SIMULATED_VELOCITY_SENSOR, SIMULATED_ANGULAR_VELOCITY_SENSOR,
+                    SIMULATED_ALTITUDE_SENSOR -> node.getSignal();
             case THRESHOLD_GATE -> (!inputs.isEmpty() && inputs.get(0) >= node.getConfigValue()) ? 15 : 0;
             case MIN_GATE -> inputs.isEmpty() ? 0 : clampSignal(inputs.stream().mapToInt(Integer::intValue).min().orElse(0));
             case MAX_GATE -> inputs.isEmpty() ? 0 : clampSignal(inputs.stream().mapToInt(Integer::intValue).max().orElse(0));
@@ -502,12 +673,28 @@ public final class CircuitBoardBlockEntity extends BlockEntity implements Partia
             case MEMORY_GATE -> (inputs.size() >= 2 && inputs.get(1) > 0) ? clampSignal(inputs.get(0)) : node.getSignal();
             case DRIVE_BY_SABLE -> Math.max(node.getAuxA(),
                     inputs.stream().mapToInt(Integer::intValue).max().orElse(0));
+            case SOUND -> node.getSignal();
             default -> 0;
         };
     }
 
     private static int clampSignal(int value) {
         return Math.max(0, Math.min(15, value));
+    }
+
+    /** Strongest signal feeding this node, or 0 when nothing is wired in. */
+    private int strongestInput(CircuitNode node) {
+        int strongest = 0;
+        for (CircuitWire wire : wires) {
+            if (wire.getToNodeId() != node.getId()) {
+                continue;
+            }
+            CircuitNode source = nodes.get(wire.getFromNodeId());
+            if (source != null) {
+                strongest = Math.max(strongest, sourceSignal(source, wire.getFromPort()));
+            }
+        }
+        return strongest;
     }
 
     /** Finds the signal of the first (only expected) wire feeding into this node, or 0 if unwired. */
@@ -600,6 +787,33 @@ public final class CircuitBoardBlockEntity extends BlockEntity implements Partia
                         changed = true;
                     }
                 }
+                case SIMULATED_GIMBAL_SENSOR, SIMULATED_VELOCITY_SENSOR, SIMULATED_ANGULAR_VELOCITY_SENSOR,
+                        SIMULATED_ALTITUDE_SENSOR -> {
+                    int value = com.ehren.createcircuitboard.compat.SimulatedCompat.readSensor(
+                            level, worldPosition,                             node.getKind(), 0, node.getConfigValue(), node.getAuxA(), node.getAuxB(), node.getAuxA());
+                    if (value != node.getSignal()) {
+                        node.setSignal(value);
+                    }
+                    // Sensor output ports are evaluated directly from the live pose during
+                    // propagation. The hidden main value only represents port 0, so port 1
+                    // can change while this value remains zero.
+                    changed = true;
+                }
+                case SOUND -> {
+                    int input = strongestInput(node);
+                    int previous = node.getSignal();
+                    boolean wasHigh = previous > 0;
+                    boolean high = input > 0;
+                    if (high == wasHigh && (!high || input == previous)) {
+                        break;
+                    }
+                    node.setSignal(high ? input : 0);
+                    changed = true;
+                    if (level instanceof net.minecraft.server.level.ServerLevel serverLevel) {
+                        com.ehren.createcircuitboard.circuit.network.CircuitBoardNetworking.playSound(
+                                serverLevel, worldPosition, node, !high);
+                    }
+                }
                 default -> {
                     // Not a tick-driven gate kind.
                 }
@@ -616,13 +830,50 @@ public final class CircuitBoardBlockEntity extends BlockEntity implements Partia
         if (node == null || !node.getKind().isConfigurable()) {
             return;
         }
+
         int clamped = node.getKind().clampConfigValue(value);
         node.setConfigValue(clamped);
         if (node.getKind() == CircuitNodeKind.DRIVE_BY_SABLE) {
             node.setAuxA(DriveBySableCompat.getSinkSignal(this, clamped));
+            if (level != null && !level.isClientSide) {
+                BlockState state = getBlockState();
+                level.sendBlockUpdated(worldPosition, state, state, Block.UPDATE_CLIENTS);
+            }
         }
         setChanged();
         propagateSignals();
+        playSoundIfActive(node);
+    }
+
+    public boolean setNodeSensorConfig(int nodeId, int slot, int value) {
+        CircuitNode node = nodes.get(nodeId);
+        if (node == null || slot < 0 || slot > 1) return false;
+        if (node.getKind() == CircuitNodeKind.SOUND && slot == 1) {
+            node.setAuxA(Math.floorMod(value, 4));
+            setChanged();
+            playSoundIfActive(node);
+            return true;
+        }
+        if (!node.getKind().isSimulatedSensor()) return false;
+        if (node.getKind() == CircuitNodeKind.SIMULATED_VELOCITY_SENSOR && slot == 0) {
+            node.setConfigValue(Math.max(1, Math.min(50, value)));
+        } else if (node.getKind() == CircuitNodeKind.SIMULATED_ANGULAR_VELOCITY_SENSOR && slot == 0) {
+            node.setConfigValue(Math.max(1, Math.min(256, value)));
+        } else if ((node.getKind() == CircuitNodeKind.SIMULATED_VELOCITY_SENSOR
+                || node.getKind() == CircuitNodeKind.SIMULATED_ANGULAR_VELOCITY_SENSOR) && slot == 1) {
+            node.setAuxA(Math.max(0, Math.min(2, value)));
+        } else if (node.getKind() == CircuitNodeKind.SIMULATED_GIMBAL_SENSOR && slot == 0) {
+            node.setConfigValue(Math.max(1, Math.min(90, value)));
+        } else if (node.getKind() == CircuitNodeKind.SIMULATED_ALTITUDE_SENSOR) {
+            int clamped = Math.max(-2048, Math.min(2048, value));
+            if (slot == 0) node.setAuxA(Math.min(clamped, node.getAuxB() - 1));
+            else node.setAuxB(Math.max(clamped, node.getAuxA() + 1));
+        } else {
+            return false;
+        }
+        setChanged();
+        propagateSignals();
+        return true;
     }
 
     public void setDriveBySableInput(int channel, int signal) {
@@ -653,17 +904,34 @@ public final class CircuitBoardBlockEntity extends BlockEntity implements Partia
         }
 
         Map<Integer, Integer> previousSignals = new HashMap<>(publishedDriveBySableSignals);
+        Map<Integer, String> previousNames = new HashMap<>(publishedDriveBySableChannelNames);
         publishedDriveBySableSignals.clear();
         publishedDriveBySableSignals.putAll(currentSignals);
+        publishedDriveBySableChannelNames.clear();
+        for (int channel : currentSignals.keySet()) {
+            publishedDriveBySableChannelNames.put(channel, formatDriveBySableChannel(channel));
+        }
 
         for (int channel : previousSignals.keySet()) {
             if (!currentSignals.containsKey(channel)) {
                 DriveBySableCompat.setSourceSignal(this, channel, 0);
+                String previousName = previousNames.get(channel);
+                if (previousName != null && !previousName.equals(Integer.toString(channel))) {
+                    DriveBySableCompat.setSourceChannel(this, previousName, 0);
+                }
             }
         }
         for (Map.Entry<Integer, Integer> entry : currentSignals.entrySet()) {
-            if (!entry.getValue().equals(previousSignals.get(entry.getKey()))) {
-                DriveBySableCompat.setSourceSignal(this, entry.getKey(), entry.getValue());
+            int channel = entry.getKey();
+            String channelName = publishedDriveBySableChannelNames.get(channel);
+            String previousName = previousNames.get(channel);
+            boolean signalChanged = !entry.getValue().equals(previousSignals.get(channel));
+            boolean nameChanged = previousName == null || !previousName.equals(channelName);
+            if (nameChanged && previousName != null && !previousName.equals(Integer.toString(channel))) {
+                DriveBySableCompat.setSourceChannel(this, previousName, 0);
+            }
+            if (signalChanged || nameChanged) {
+                DriveBySableCompat.setSourceSignal(this, channel, entry.getValue());
             }
         }
     }
@@ -679,13 +947,29 @@ public final class CircuitBoardBlockEntity extends BlockEntity implements Partia
         }
         node.setLabel(trimmed);
         setChanged();
+        if (node.getKind() == CircuitNodeKind.DRIVE_BY_SABLE && level != null && !level.isClientSide) {
+            BlockState state = getBlockState();
+            level.sendBlockUpdated(worldPosition, state, state, Block.UPDATE_CLIENTS);
+            publishDriveBySableSignals();
+        }
     }
 
     public int addWire(int fromNodeId, int toNodeId) {
+        return addWire(fromNodeId, toNodeId, 0);
+    }
+
+    public int addWire(int fromNodeId, int toNodeId, int fromPort) {
         if (fromNodeId == toNodeId || !nodes.containsKey(fromNodeId) || !nodes.containsKey(toNodeId)) {
             return -1;
         }
-        CircuitWire wire = new CircuitWire(fromNodeId, toNodeId);
+        CircuitNode source = nodes.get(fromNodeId);
+        CircuitNode target = nodes.get(toNodeId);
+        int portCount = sensorPortCount(source.getKind());
+        if (source.getKind() == CircuitNodeKind.SOUND || target.getKind().isSimulatedSensor() || fromPort < 0
+                || (portCount == 0 ? fromPort != 0 : fromPort >= portCount)) {
+            return -1;
+        }
+        CircuitWire wire = new CircuitWire(fromNodeId, toNodeId, fromPort);
         if (wires.contains(wire)) {
             return -1;
         }
@@ -695,10 +979,33 @@ public final class CircuitBoardBlockEntity extends BlockEntity implements Partia
         return wires.size() - 1;
     }
 
-    public void removeWire(int fromNodeId, int toNodeId) {
-        wires.removeIf(wire -> wire.connects(fromNodeId, toNodeId));
+    public void removeWire(int fromNodeId, int toNodeId, int fromPort) {
+        wires.removeIf(wire -> wire.connects(fromNodeId, toNodeId) && wire.getFromPort() == fromPort);
         setChanged();
         propagateSignals();
+    }
+
+    public void removeWire(int fromNodeId, int toNodeId) {
+        removeWire(fromNodeId, toNodeId, 0);
+    }
+
+    private static int sensorPortCount(CircuitNodeKind kind) {
+        if (kind == CircuitNodeKind.SIMULATED_VELOCITY_SENSOR
+                || kind == CircuitNodeKind.SIMULATED_ANGULAR_VELOCITY_SENSOR) {
+            return 2;
+        }
+        if (kind == CircuitNodeKind.SIMULATED_GIMBAL_SENSOR) return 4;
+        return 0;
+    }
+
+    private int sourceSignal(CircuitNode source, int port) {
+        if (!source.getKind().isSimulatedSensor()) return clampSignal(source.getSignal());
+        return com.ehren.createcircuitboard.compat.SimulatedCompat.readSensor(
+                level, worldPosition, source.getKind(), port, source.getConfigValue(),
+                source.getAuxA(), source.getAuxB(),
+                source.getKind() == CircuitNodeKind.SIMULATED_VELOCITY_SENSOR
+                        || source.getKind() == CircuitNodeKind.SIMULATED_ANGULAR_VELOCITY_SENSOR
+                        ? source.getAuxA() : 0);
     }
 
     @Override
@@ -715,6 +1022,41 @@ public final class CircuitBoardBlockEntity extends BlockEntity implements Partia
         }
     }
 
+    /** Stops every sound this board has told clients to play. Used when the block itself is removed. */
+    public void stopPlayingSounds() {
+        for (CircuitNode node : playingSoundNodes()) {
+            stopSoundIfPlaying(node);
+        }
+    }
+
+    private List<CircuitNode> playingSoundNodes() {
+        List<CircuitNode> playing = new ArrayList<>();
+        for (CircuitNode node : nodes.values()) {
+            if (node.getKind() == CircuitNodeKind.SOUND && node.getSignal() > 0) {
+                playing.add(node);
+            }
+        }
+        return playing;
+    }
+
+    private void stopSoundIfPlaying(CircuitNode node) {
+        if (node == null || node.getKind() != CircuitNodeKind.SOUND || node.getSignal() <= 0) {
+            return;
+        }
+        if (level instanceof net.minecraft.server.level.ServerLevel serverLevel) {
+            CircuitBoardNetworking.playSound(serverLevel, worldPosition, node, true);
+        }
+    }
+
+    private void playSoundIfActive(CircuitNode node) {
+        if (node == null || node.getKind() != CircuitNodeKind.SOUND || node.getSignal() <= 0) {
+            return;
+        }
+        if (level != null && !level.isClientSide && level instanceof net.minecraft.server.level.ServerLevel serverLevel) {
+            CircuitBoardNetworking.playSound(serverLevel, worldPosition, node, false);
+        }
+    }
+
     @Override
     public void setRemoved() {
         if (level != null && !level.isClientSide) {
@@ -725,6 +1067,7 @@ public final class CircuitBoardBlockEntity extends BlockEntity implements Partia
         }
         linkNodes.clear();
         publishedDriveBySableSignals.clear();
+        publishedDriveBySableChannelNames.clear();
         super.setRemoved();
     }
 
@@ -762,10 +1105,14 @@ public final class CircuitBoardBlockEntity extends BlockEntity implements Partia
             CompoundTag wireTag = new CompoundTag();
             wireTag.putInt("From", wire.getFromNodeId());
             wireTag.putInt("To", wire.getToNodeId());
+            if (wire.getFromPort() != 0) wireTag.putInt("FromPort", wire.getFromPort());
             wireList.add(wireTag);
         }
         tag.put("Wires", wireList);
         tag.putInt("NodeCapacity", nodeCapacity);
+        for (CircuitNodeKind kind : simulatedUnlocks) {
+            tag.putBoolean("SimulatedUnlock_" + kind.name(), true);
+        }
 
         if (covered) {
             tag.putBoolean("Covered", true);
@@ -817,7 +1164,8 @@ public final class CircuitBoardBlockEntity extends BlockEntity implements Partia
         ListTag wireList = tag.getList("Wires", Tag.TAG_COMPOUND);
         for (int i = 0; i < wireList.size(); i++) {
             CompoundTag wireTag = wireList.getCompound(i);
-            wires.add(new CircuitWire(wireTag.getInt("From"), wireTag.getInt("To")));
+            wires.add(new CircuitWire(wireTag.getInt("From"), wireTag.getInt("To"),
+                    wireTag.getInt("FromPort")));
         }
 
         covered = tag.getBoolean("Covered");
@@ -832,7 +1180,15 @@ public final class CircuitBoardBlockEntity extends BlockEntity implements Partia
                 ? ItemStack.parseOptional(registries, tag.getCompound("CoverMaterialItem"))
                 : ItemStack.EMPTY;
 
-        nodeCapacity = tag.contains("NodeCapacity") ? tag.getInt("NodeCapacity") : BASE_NODE_LIMIT;
+        nodeCapacity = tag.contains("NodeCapacity") ? tag.getInt("NodeCapacity") : baseNodeLimit();
+        simulatedUnlocks.clear();
+        for (CircuitNodeKind kind : new CircuitNodeKind[] {
+                CircuitNodeKind.SIMULATED_GIMBAL_SENSOR,
+                CircuitNodeKind.SIMULATED_VELOCITY_SENSOR,
+                CircuitNodeKind.SIMULATED_ANGULAR_VELOCITY_SENSOR,
+                CircuitNodeKind.SIMULATED_ALTITUDE_SENSOR}) {
+            if (tag.getBoolean("SimulatedUnlock_" + kind.name())) simulatedUnlocks.add(kind);
+        }
         grandfatherNodeCapacity();
     }
 
@@ -845,8 +1201,9 @@ public final class CircuitBoardBlockEntity extends BlockEntity implements Partia
         if (hasUnlimitedNodes() || nodes.size() <= nodeCapacity) {
             return;
         }
-        int upgradesNeeded = (nodes.size() - BASE_NODE_LIMIT + NODES_PER_EXTENSION - 1) / NODES_PER_EXTENSION;
-        nodeCapacity = BASE_NODE_LIMIT + Math.max(0, upgradesNeeded) * NODES_PER_EXTENSION;
+        int perUpgrade = nodesPerExtension();
+        int upgradesNeeded = (nodes.size() - baseNodeLimit() + perUpgrade - 1) / perUpgrade;
+        nodeCapacity = baseNodeLimit() + Math.max(0, upgradesNeeded) * perUpgrade;
     }
 
     @Override
@@ -898,6 +1255,26 @@ public final class CircuitBoardBlockEntity extends BlockEntity implements Partia
                 .with(CircuitCoverModelData.COVERED, covered)
                 .with(CircuitCoverModelData.MATERIAL, coverMaterial)
                 .build();
+    }
+
+    @Override
+    public void saveToItem(ItemStack stack, HolderLookup.Provider registries) {
+        CompoundTag tag = new CompoundTag();
+        if (!nodes.isEmpty() || !wires.isEmpty()) {
+            saveAdditional(tag, registries);
+            removeComponentsFromTag(tag);
+        } else {
+            if (nodeCapacity != baseNodeLimit()) {
+                tag.putInt("NodeCapacity", nodeCapacity);
+            }
+            for (CircuitNodeKind kind : simulatedUnlocks) {
+                tag.putBoolean("SimulatedUnlock_" + kind.name(), true);
+            }
+        }
+        if (tag.isEmpty()) {
+            return;
+        }
+        BlockItem.setBlockEntityData(stack, getType(), tag);
     }
 
     @Override

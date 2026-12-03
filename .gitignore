@@ -19,6 +19,9 @@ out/
 *.ipr
 *.iws
 
+# User-supplied compile-only mod binaries
+libs/*.jar
+
 # Local dev game instance (worlds, logs, configs, crash reports).
 run/
 runs/

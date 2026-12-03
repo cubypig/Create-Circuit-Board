@@ -18,7 +18,7 @@ import java.util.List;
 
 /** Server -> client: full sync of a circuit board's grid (nodes + wires), sent on open and after any change. */
 public record CircuitSyncPayload(BlockPos boardPos, List<NodeData> nodes, List<WireData> wires,
-                                 int nodeCapacity) implements CustomPacketPayload {
+                                 int nodeCapacity, int sensorUnlockMask) implements CustomPacketPayload {
     public static final Type<CircuitSyncPayload> TYPE =
             new Type<>(ResourceLocation.fromNamespaceAndPath(CreateCircuitBoardMod.MOD_ID, "circuit_sync"));
 
@@ -39,10 +39,12 @@ public record CircuitSyncPayload(BlockPos boardPos, List<NodeData> nodes, List<W
     }
 
     /** Signal + config value, grouped so the top-level {@link NodeData} codec stays within 6 composite fields. */
-    public record NodeState(int signal, int configValue) {
+    public record NodeState(int signal, int configValue, int auxA, int auxB) {
         public static final StreamCodec<RegistryFriendlyByteBuf, NodeState> CODEC = StreamCodec.composite(
                 ByteBufCodecs.VAR_INT, NodeState::signal,
                 ByteBufCodecs.VAR_INT, NodeState::configValue,
+                ByteBufCodecs.VAR_INT, NodeState::auxA,
+                ByteBufCodecs.VAR_INT, NodeState::auxB,
                 NodeState::new);
     }
 
@@ -59,7 +61,7 @@ public record CircuitSyncPayload(BlockPos boardPos, List<NodeData> nodes, List<W
         public static NodeData of(CircuitNode node) {
             return new NodeData(node.getId(), new GridPos(node.getGridX(), node.getGridY()), node.getKind().ordinal(),
                     new Frequencies(node.getFrequencyFirst(), node.getFrequencyLast()),
-                    new NodeState(node.getSignal(), node.getConfigValue()), node.getLabel());
+                    new NodeState(node.getSignal(), node.getConfigValue(), node.getAuxA(), node.getAuxB()), node.getLabel());
         }
 
         public int gridX() {
@@ -89,16 +91,20 @@ public record CircuitSyncPayload(BlockPos boardPos, List<NodeData> nodes, List<W
         public int configValue() {
             return state.configValue();
         }
+
+            public int auxA() { return state.auxA(); }
+            public int auxB() { return state.auxB(); }
     }
 
-    public record WireData(int fromNodeId, int toNodeId) {
+    public record WireData(int fromNodeId, int toNodeId, int fromPort) {
         public static final StreamCodec<RegistryFriendlyByteBuf, WireData> CODEC = StreamCodec.composite(
                 ByteBufCodecs.VAR_INT, WireData::fromNodeId,
                 ByteBufCodecs.VAR_INT, WireData::toNodeId,
+                ByteBufCodecs.VAR_INT, WireData::fromPort,
                 WireData::new);
 
         public static WireData of(CircuitWire wire) {
-            return new WireData(wire.getFromNodeId(), wire.getToNodeId());
+            return new WireData(wire.getFromNodeId(), wire.getToNodeId(), wire.getFromPort());
         }
     }
 
@@ -107,6 +113,7 @@ public record CircuitSyncPayload(BlockPos boardPos, List<NodeData> nodes, List<W
             NodeData.CODEC.apply(ByteBufCodecs.list()), CircuitSyncPayload::nodes,
             WireData.CODEC.apply(ByteBufCodecs.list()), CircuitSyncPayload::wires,
             ByteBufCodecs.VAR_INT, CircuitSyncPayload::nodeCapacity,
+            ByteBufCodecs.VAR_INT, CircuitSyncPayload::sensorUnlockMask,
             CircuitSyncPayload::new);
 
     @Override
@@ -123,6 +130,7 @@ public record CircuitSyncPayload(BlockPos boardPos, List<NodeData> nodes, List<W
         for (CircuitWire wire : board.getWires()) {
             wires.add(WireData.of(wire));
         }
-        return new CircuitSyncPayload(board.getBlockPos(), nodes, wires, board.getNodeCapacity());
+        return new CircuitSyncPayload(board.getBlockPos(), nodes, wires, board.getNodeCapacity(),
+                board.simulatedUnlockMask());
     }
 }

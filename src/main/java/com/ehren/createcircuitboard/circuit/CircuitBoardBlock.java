@@ -74,6 +74,15 @@ public class CircuitBoardBlock extends Block implements EntityBlock, IWrenchable
     }
 
     @Override
+    protected void onRemove(BlockState state, Level level, BlockPos pos,
+                            BlockState newState, boolean movedByPiston) {
+        if (!state.is(newState.getBlock()) && level.getBlockEntity(pos) instanceof CircuitBoardBlockEntity board) {
+            board.stopPlayingSounds();
+        }
+        super.onRemove(state, level, pos, newState, movedByPiston);
+    }
+
+    @Override
     protected void createBlockStateDefinition(StateDefinition.Builder<Block, BlockState> builder) {
         builder.add(FACING, FACE);
     }
@@ -188,6 +197,7 @@ public class CircuitBoardBlock extends Block implements EntityBlock, IWrenchable
                 com.ehren.createcircuitboard.circuit.network.CircuitBoardNetworking.openMonitorScreen(
                         serverPlayer, pos);
             }
+
             return ItemInteractionResult.sidedSuccess(level.isClientSide);
         }
 
@@ -198,6 +208,18 @@ public class CircuitBoardBlock extends Block implements EntityBlock, IWrenchable
         }
 
         if (!board.isCovered()) {
+            if (stack.getItem() instanceof SimulatedSensorUnlockItem unlock) {
+                if (level.isClientSide) {
+                    return ItemInteractionResult.sidedSuccess(true);
+                }
+                if (board.unlockSimulatedSensor(unlock.kind())) {
+                    if (player != null && !player.isCreative()) stack.shrink(1);
+                    player.displayClientMessage(Component.translatable(
+                            "item.createcircuitboard.sensor_unlock.applied"), true);
+                    return ItemInteractionResult.SUCCESS;
+                }
+                return ItemInteractionResult.CONSUME;
+            }
             if (stack.getItem() instanceof CircuitExtensionItem extension) {
                 return applyExtension(board, extension, stack, level, pos, player);
             }

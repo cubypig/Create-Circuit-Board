@@ -24,6 +24,10 @@ public final class DriveBySableCompat {
         BRIDGE.setSourceSignal(board, channel, signal);
     }
 
+    public static void setSourceChannel(CircuitBoardBlockEntity board, String channel, int signal) {
+        BRIDGE.setSourceChannel(board, channel, signal);
+    }
+
     public static int getSinkSignal(CircuitBoardBlockEntity board, int channel) {
         return BRIDGE.getSinkSignal(board, channel);
     }
@@ -50,6 +54,8 @@ public final class DriveBySableCompat {
 
         void setSourceSignal(CircuitBoardBlockEntity board, int channel, int signal);
 
+        void setSourceChannel(CircuitBoardBlockEntity board, String channel, int signal);
+
         int getSinkSignal(CircuitBoardBlockEntity board, int channel);
 
         void clearSourceSignals(CircuitBoardBlockEntity board);
@@ -63,6 +69,10 @@ public final class DriveBySableCompat {
 
         @Override
         public void setSourceSignal(CircuitBoardBlockEntity board, int channel, int signal) {
+        }
+
+        @Override
+        public void setSourceChannel(CircuitBoardBlockEntity board, String channel, int signal) {
         }
 
         @Override

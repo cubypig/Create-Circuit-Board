@@ -16,7 +16,7 @@ import java.util.stream.IntStream;
 
 public final class DriveBySableCircuitBoardBlock extends CircuitBoardBlock
         implements MultiChannelCableSource, ModuleSinkTarget {
-    private static final List<String> CHANNELS = IntStream.rangeClosed(1, 100)
+    private static final List<String> NUMERIC_CHANNELS = IntStream.rangeClosed(1, 100)
             .mapToObj(Integer::toString)
             .toList();
 
@@ -26,32 +26,31 @@ public final class DriveBySableCircuitBoardBlock extends CircuitBoardBlock
 
     @Override
     public List<String> cable$getChannels(Level level, BlockPos pos) {
-        return CHANNELS;
+        if (level.getBlockEntity(pos) instanceof CircuitBoardBlockEntity board) {
+            return board.getDriveBySableChannelIds();
+        }
+        return NUMERIC_CHANNELS;
     }
 
     @Override
     public String cable$nextChannel(Level level, BlockPos pos, String current, boolean forward) {
-        int index = CHANNELS.indexOf(current);
+        List<String> channels = cable$getChannels(level, pos);
+        int index = indexOfChannel(channels, current);
         if (index < 0) {
-            return CHANNELS.getFirst();
+            return channels.getFirst();
         }
-        return CHANNELS.get(Math.floorMod(index + (forward ? 1 : -1), CHANNELS.size()));
+        return channels.get(Math.floorMod(index + (forward ? 1 : -1), channels.size()));
     }
 
     @Override
     public List<String> cable$getSinkChannels(Level level, BlockPos pos) {
-        return CHANNELS;
+        return cable$getChannels(level, pos);
     }
 
     @Override
     public boolean cable$applySinkSignal(Level level, BlockPos pos, String channel, int signal) {
-        int channelNumber;
-        try {
-            channelNumber = Integer.parseInt(channel);
-        } catch (NumberFormatException exception) {
-            return false;
-        }
-        if (channelNumber < 1 || channelNumber > 100) {
+        int channelNumber = CircuitBoardBlockEntity.parseDriveBySableChannel(channel);
+        if (channelNumber < 0) {
             return false;
         }
         if (level.getBlockEntity(pos) instanceof CircuitBoardBlockEntity board) {
@@ -69,5 +68,22 @@ public final class DriveBySableCircuitBoardBlock extends CircuitBoardBlock
             CableNetworkManager.get(serverLevel).removeAllFromSourceInternal(null, serverLevel, pos);
         }
         super.onRemove(state, level, pos, newState, movedByPiston);
+    }
+
+    private static int indexOfChannel(List<String> channels, String current) {
+        int exact = channels.indexOf(current);
+        if (exact >= 0) {
+            return exact;
+        }
+        int currentNumber = CircuitBoardBlockEntity.parseDriveBySableChannel(current);
+        if (currentNumber < 0) {
+            return -1;
+        }
+        for (int i = 0; i < channels.size(); i++) {
+            if (CircuitBoardBlockEntity.parseDriveBySableChannel(channels.get(i)) == currentNumber) {
+                return i;
+            }
+        }
+        return -1;
     }
 }

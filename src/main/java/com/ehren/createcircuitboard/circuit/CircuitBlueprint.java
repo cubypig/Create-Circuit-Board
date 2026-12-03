@@ -46,15 +46,43 @@ public record CircuitBlueprint(List<Node> nodes, List<Wire> wires) {
                 Frequencies::new);
     }
 
-    public record Node(int gridX, int gridY, int kind, int configValue, String label, Frequencies frequencies) {
-        public static final StreamCodec<RegistryFriendlyByteBuf, Node> STREAM_CODEC = StreamCodec.composite(
-                ByteBufCodecs.VAR_INT, Node::gridX,
-                ByteBufCodecs.VAR_INT, Node::gridY,
-                ByteBufCodecs.VAR_INT, Node::kind,
-                ByteBufCodecs.VAR_INT, Node::configValue,
-                ByteBufCodecs.stringUtf8(MAX_LABEL_LENGTH), Node::label,
-                Frequencies.STREAM_CODEC, Node::frequencies,
-                Node::new);
+    public record Node(int gridX, int gridY, int kind, int configValue, String label, Frequencies frequencies,
+                       int auxA, int auxB, boolean keepAux) {
+        public Node(int gridX, int gridY, int kind, int configValue, String label, Frequencies frequencies) {
+            this(gridX, gridY, kind, configValue, label, frequencies, 0, 0, false);
+        }
+
+        public Node(int gridX, int gridY, int kind, int configValue, String label, Frequencies frequencies,
+                    int auxA, int auxB) {
+            this(gridX, gridY, kind, configValue, label, frequencies, auxA, auxB, true);
+        }
+
+        public static final StreamCodec<RegistryFriendlyByteBuf, Node> STREAM_CODEC = new StreamCodec<>() {
+            @Override
+            public Node decode(RegistryFriendlyByteBuf buf) {
+                return new Node(
+                        ByteBufCodecs.VAR_INT.decode(buf),
+                        ByteBufCodecs.VAR_INT.decode(buf),
+                        ByteBufCodecs.VAR_INT.decode(buf),
+                        ByteBufCodecs.VAR_INT.decode(buf),
+                        ByteBufCodecs.stringUtf8(MAX_LABEL_LENGTH).decode(buf),
+                        Frequencies.STREAM_CODEC.decode(buf),
+                        ByteBufCodecs.VAR_INT.decode(buf),
+                        ByteBufCodecs.VAR_INT.decode(buf));
+            }
+
+            @Override
+            public void encode(RegistryFriendlyByteBuf buf, Node node) {
+                ByteBufCodecs.VAR_INT.encode(buf, node.gridX);
+                ByteBufCodecs.VAR_INT.encode(buf, node.gridY);
+                ByteBufCodecs.VAR_INT.encode(buf, node.kind);
+                ByteBufCodecs.VAR_INT.encode(buf, node.configValue);
+                ByteBufCodecs.stringUtf8(MAX_LABEL_LENGTH).encode(buf, node.label);
+                Frequencies.STREAM_CODEC.encode(buf, node.frequencies);
+                ByteBufCodecs.VAR_INT.encode(buf, node.auxA);
+                ByteBufCodecs.VAR_INT.encode(buf, node.auxB);
+            }
+        };
 
         public CircuitNodeKind kindEnum() {
             return CircuitNodeKind.byId(kind);
@@ -62,10 +90,14 @@ public record CircuitBlueprint(List<Node> nodes, List<Wire> wires) {
     }
 
     /** A directional connection between two entries of {@link #nodes()}, by index. */
-    public record Wire(int fromIndex, int toIndex) {
+    public record Wire(int fromIndex, int toIndex, int fromPort) {
+        public Wire(int fromIndex, int toIndex) {
+            this(fromIndex, toIndex, 0);
+        }
         public static final StreamCodec<RegistryFriendlyByteBuf, Wire> STREAM_CODEC = StreamCodec.composite(
                 ByteBufCodecs.VAR_INT, Wire::fromIndex,
                 ByteBufCodecs.VAR_INT, Wire::toIndex,
+                ByteBufCodecs.VAR_INT, Wire::fromPort,
                 Wire::new);
     }
 
@@ -108,9 +140,21 @@ public record CircuitBlueprint(List<Node> nodes, List<Wire> wires) {
                 continue;
             }
             remap[i] = cleanNodes.size();
-            cleanNodes.add(new Node(node.gridX(), node.gridY(), kind.ordinal(),
-                    kind.clampConfigValue(node.configValue()), truncateLabel(node.label()),
-                    node.frequencies() == null ? Frequencies.EMPTY : node.frequencies()));
+            int config = kind.clampConfigValue(node.configValue());
+            Frequencies frequencies = node.frequencies() == null ? Frequencies.EMPTY : node.frequencies();
+            if (node.keepAux()) {
+                int auxA = node.auxA();
+                int auxB = node.auxB();
+                if (kind == CircuitNodeKind.SOUND) {
+                    auxA = Math.floorMod(auxA, 4);
+                    auxB = Math.max(0, auxB);
+                }
+                cleanNodes.add(new Node(node.gridX(), node.gridY(), kind.ordinal(), config,
+                        truncateLabel(node.label()), frequencies, auxA, auxB));
+            } else {
+                cleanNodes.add(new Node(node.gridX(), node.gridY(), kind.ordinal(), config,
+                        truncateLabel(node.label()), frequencies));
+            }
         }
 
         List<Wire> cleanWires = new ArrayList<>();
@@ -124,10 +168,17 @@ public record CircuitBlueprint(List<Node> nodes, List<Wire> wires) {
             if (from < 0 || to < 0 || from == to) {
                 continue;
             }
+            Node sourceNode = cleanNodes.get(from);
+            Node targetNode = cleanNodes.get(to);
+            if (sourceNode.kindEnum() == CircuitNodeKind.SOUND
+                    || targetNode.kindEnum().isSimulatedSensor()
+                    || wire.fromPort() < 0 || wire.fromPort() >= targetPortCount(sourceNode.kindEnum())) {
+                continue;
+            }
             if (!seenWires.add(packPair(from, to))) {
                 continue;
             }
-            cleanWires.add(new Wire(from, to));
+            cleanWires.add(new Wire(from, to, wire.fromPort()));
         }
 
         return new CircuitBlueprint(List.copyOf(cleanNodes), List.copyOf(cleanWires));
@@ -159,7 +210,10 @@ public record CircuitBlueprint(List<Node> nodes, List<Wire> wires) {
         }
         List<Node> shifted = new ArrayList<>(nodes.size());
         for (Node node : nodes) {
-            shifted.add(new Node(node.gridX() - offsetX, node.gridY() - offsetY, node.kind(),
+            shifted.add(node.keepAux()
+                    ? new Node(node.gridX() - offsetX, node.gridY() - offsetY, node.kind(),
+                    node.configValue(), node.label(), node.frequencies(), node.auxA(), node.auxB())
+                    : new Node(node.gridX() - offsetX, node.gridY() - offsetY, node.kind(),
                     node.configValue(), node.label(), node.frequencies()));
         }
         return new CircuitBlueprint(List.copyOf(shifted), wires);
@@ -167,6 +221,15 @@ public record CircuitBlueprint(List<Node> nodes, List<Wire> wires) {
 
     private static int mapIndex(int[] remap, int index) {
         return index < 0 || index >= remap.length ? -1 : remap[index];
+    }
+
+    private static int targetPortCount(CircuitNodeKind kind) {
+        if (kind == CircuitNodeKind.SIMULATED_VELOCITY_SENSOR
+                || kind == CircuitNodeKind.SIMULATED_ANGULAR_VELOCITY_SENSOR) {
+            return 2;
+        }
+        if (kind == CircuitNodeKind.SIMULATED_GIMBAL_SENSOR) return 4;
+        return 1;
     }
 
     /** Packs two ints into one long, used as a set key for both grid cells and wire endpoint pairs. */
@@ -201,6 +264,10 @@ public record CircuitBlueprint(List<Node> nodes, List<Wire> wires) {
             if (!node.frequencies().last().isEmpty()) {
                 nodeTag.put("FreqLast", node.frequencies().last().saveOptional(registries));
             }
+            if (node.keepAux()) {
+                nodeTag.putInt("AuxA", node.auxA());
+                nodeTag.putInt("AuxB", node.auxB());
+            }
             nodeList.add(nodeTag);
         }
         tag.put("Nodes", nodeList);
@@ -210,6 +277,7 @@ public record CircuitBlueprint(List<Node> nodes, List<Wire> wires) {
             CompoundTag wireTag = new CompoundTag();
             wireTag.putInt("From", wire.fromIndex());
             wireTag.putInt("To", wire.toIndex());
+            if (wire.fromPort() != 0) wireTag.putInt("FromPort", wire.fromPort());
             wireList.add(wireTag);
         }
         tag.put("Wires", wireList);
@@ -226,7 +294,11 @@ public record CircuitBlueprint(List<Node> nodes, List<Wire> wires) {
                     ? ItemStack.parseOptional(registries, nodeTag.getCompound("FreqFirst")) : ItemStack.EMPTY;
             ItemStack last = nodeTag.contains("FreqLast")
                     ? ItemStack.parseOptional(registries, nodeTag.getCompound("FreqLast")) : ItemStack.EMPTY;
-            loadedNodes.add(new Node(nodeTag.getInt("GridX"), nodeTag.getInt("GridY"), nodeTag.getInt("Kind"),
+            loadedNodes.add(nodeTag.contains("AuxA")
+                    ? new Node(nodeTag.getInt("GridX"), nodeTag.getInt("GridY"), nodeTag.getInt("Kind"),
+                    nodeTag.getInt("ConfigValue"), nodeTag.getString("Label"), new Frequencies(first, last),
+                    nodeTag.getInt("AuxA"), nodeTag.getInt("AuxB"))
+                    : new Node(nodeTag.getInt("GridX"), nodeTag.getInt("GridY"), nodeTag.getInt("Kind"),
                     nodeTag.getInt("ConfigValue"), nodeTag.getString("Label"), new Frequencies(first, last)));
         }
 
@@ -234,7 +306,8 @@ public record CircuitBlueprint(List<Node> nodes, List<Wire> wires) {
         ListTag wireList = tag.getList("Wires", Tag.TAG_COMPOUND);
         for (int i = 0; i < wireList.size() && loadedWires.size() < MAX_WIRES; i++) {
             CompoundTag wireTag = wireList.getCompound(i);
-            loadedWires.add(new Wire(wireTag.getInt("From"), wireTag.getInt("To")));
+            loadedWires.add(new Wire(wireTag.getInt("From"), wireTag.getInt("To"),
+                    wireTag.getInt("FromPort")));
         }
 
         return new CircuitBlueprint(loadedNodes, loadedWires).sanitized();

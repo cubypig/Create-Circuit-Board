@@ -1,0 +1,34 @@
+{
+  "ui.place_node": {
+    "subtitle": "subtitle.createcircuitboard.ui.place_node",
+    "sounds": ["createcircuitboard:ui/place_node"]
+  },
+  "ui.remove_node": {
+    "subtitle": "subtitle.createcircuitboard.ui.remove_node",
+    "sounds": ["createcircuitboard:ui/remove_node"]
+  },
+  "ui.group_remove": {
+    "subtitle": "subtitle.createcircuitboard.ui.group_remove",
+    "sounds": ["createcircuitboard:ui/group_remove"]
+  },
+  "ui.cut_wire": {
+    "subtitle": "subtitle.createcircuitboard.ui.cut_wire",
+    "sounds": ["createcircuitboard:ui/cut_wire"]
+  },
+  "ui.wire_connection_first": {
+    "subtitle": "subtitle.createcircuitboard.ui.wire_connection_first",
+    "sounds": ["createcircuitboard:ui/wire_connection_first"]
+  },
+  "ui.wire_connection_second": {
+    "subtitle": "subtitle.createcircuitboard.ui.wire_connection_second",
+    "sounds": ["createcircuitboard:ui/wire_connection_second"]
+  },
+  "ui.configure_value_scroll_up": {
+    "subtitle": "subtitle.createcircuitboard.ui.configure_value_scroll_up",
+    "sounds": ["createcircuitboard:ui/configure_value_scroll_up"]
+  },
+  "ui.configure_value_scroll_down": {
+    "subtitle": "subtitle.createcircuitboard.ui.configure_value_scroll_down",
+    "sounds": ["createcircuitboard:ui/configure_value_scroll_down"]
+  }
+}

@@ -40,6 +40,14 @@ public final class CircuitNode {
         this.frequencyLast = ItemStack.EMPTY;
         this.signal = 0;
         this.configValue = kind.defaultConfigValue();
+        if (kind == CircuitNodeKind.SIMULATED_ALTITUDE_SENSOR) {
+            this.auxA = 0;
+            this.auxB = 100;
+        } else if (kind == CircuitNodeKind.SIMULATED_VELOCITY_SENSOR
+                || kind == CircuitNodeKind.SIMULATED_ANGULAR_VELOCITY_SENSOR
+                || kind == CircuitNodeKind.SOUND) {
+            this.auxA = 0;
+        }
     }
 
     public int getId() {

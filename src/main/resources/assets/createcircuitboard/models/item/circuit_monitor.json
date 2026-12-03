@@ -1,6 +1,6 @@
 {
   "parent": "minecraft:item/generated",
   "textures": {
-    "layer0": "createcircuitboard:item/circuit_extension"
+    "layer0": "createcircuitboard:item/circuit_monitor"
   }
 }

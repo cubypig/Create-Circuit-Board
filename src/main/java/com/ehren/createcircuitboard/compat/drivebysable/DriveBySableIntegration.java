@@ -16,9 +16,22 @@ public final class DriveBySableIntegration implements DriveBySableCompat.Bridge 
     @Override
     public void setSourceSignal(CircuitBoardBlockEntity board, int channel, int signal) {
         Level level = board.getLevel();
+        if (level == null || level.isClientSide) {
+            return;
+        }
+        String numeric = Integer.toString(channel);
+        CableNetworkManager.get(level).setSource(level, board.getBlockPos(), numeric, signal);
+        String labeled = board.formatDriveBySableChannel(channel);
+        if (!labeled.equals(numeric)) {
+            CableNetworkManager.get(level).setSource(level, board.getBlockPos(), labeled, signal);
+        }
+    }
+
+    @Override
+    public void setSourceChannel(CircuitBoardBlockEntity board, String channel, int signal) {
+        Level level = board.getLevel();
         if (level != null && !level.isClientSide) {
-            CableNetworkManager.get(level).setSource(
-                    level, board.getBlockPos(), Integer.toString(channel), signal);
+            CableNetworkManager.get(level).setSource(level, board.getBlockPos(), channel, signal);
         }
     }
 
@@ -28,8 +41,14 @@ public final class DriveBySableIntegration implements DriveBySableCompat.Bridge 
         if (level == null || level.isClientSide) {
             return 0;
         }
-        return CableNetworkManager.get(level).getModuleSinkSignal(
+        int numeric = CableNetworkManager.get(level).getModuleSinkSignal(
                 board.getBlockPos(), Integer.toString(channel));
+        String labeled = board.formatDriveBySableChannel(channel);
+        if (labeled.equals(Integer.toString(channel))) {
+            return numeric;
+        }
+        return Math.max(numeric, CableNetworkManager.get(level).getModuleSinkSignal(
+                board.getBlockPos(), labeled));
     }
 
     @Override
